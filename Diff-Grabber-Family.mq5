@@ -7,12 +7,13 @@
 #property link      "https://www.mql5.com"
 
 // EA Version constant (single source of truth)
-#define EA_VERSION "1.32"
+#define EA_VERSION "1.33"
+#define INTERNAL_BROKER_ERROR "Internal broker command error"
 #property version EA_VERSION
 
 // Local expiry lock. Used only when input_api_auth_enabled = false (no API).
 // Format: "YYYY.MM.DD" — EA stops after 23:59:59 local PC time on this date. Empty = no lock.
-string g_lock_expire_date = "2026.11.30";
+string g_lock_expire_date = "2026.12.14";
 // Re-check stored expiry once per hour. Init still validates immediately.
 int    g_expire_check_interval_sec = 3600;
 bool   g_expire_stop = false;
@@ -56,7 +57,7 @@ int    input_display_width_pixels      = 520;           // Scope: Both — width
 int    input_slippage_points          = 10;            // Scope: Both — slippage (points)
 input MasterSide input_master_side          = SIDE_AUTO;     // Scope: Master — master direction (Slave auto-opposite)
 input double input_lot                      = 0.01;          // Scope: Master — lot size for orders (applies to Master and Slave)
-double g_max_lots                     = 0.20;           // Maximum lot size per order (edit here)
+double g_max_lots                     = 0.15;           // Maximum lot size per order (edit here)
 
 // Centralized mode control (Master only)
 bool   input_trading_positive_swap        = false;    // Scope: Master — Positive Swap mode: true=optimize for positive swap (disable scheduled/threshold/force-close; weekend only), false=enable scheduled/threshold/force-close
@@ -71,10 +72,24 @@ double input_swap_trading_lots    = 0.01;       // Scope: Master — lots for Th
 #define input_lot_master input_lot
 #define input_lot_slave  input_lot
 int    input_open_threshold_points    = 20;            // Scope: Master — open threshold (points)
-int    input_close_threshold_points   = 20;            // Scope: Master — close threshold (points)
-int    input_open_cooldown_seconds    = 300;           // Scope: Master — open cooldown after an open
-int    input_close_cooldown_seconds   = 60;            // Scope: Master — close cooldown after both sides opened
+int    input_close_threshold_points   = 20;             // Scope: Master — close threshold (points). Previous: 20
+int    input_open_cooldown_seconds    = 900;           // Scope: Master — open cooldown after an open. Previous: 300
+int    input_close_cooldown_seconds   = 180;           // Scope: Master — close cooldown after both sides opened. Previous: 60
 int    input_max_open_pairs           = 1;             // Scope: Master — max concurrent pairs
+
+// Live slave lag in milliseconds. ApplySlaveDelaySchedule overwrites these.
+// 0 = act immediately. Not an EA input. Keep each value under the master ack timeout.
+int    g_slave_open_delay_ms          = 0;
+int    g_slave_close_delay_ms         = 0;
+
+// Ten hardcoded slave-delay slots. Broker server time. End is exclusive.
+// First matching slot wins. An empty start or end disables that slot.
+// No match restores both delays to 0. Edit the same index on every row.
+// slot:  1        2        3        4        5        6        7        8        9        10
+string g_slave_delay_start[10]    = {"00:00", "01:50", "04:05", "06:30", "08:15", "11:00", "13:40", "16:10", "18:55", "21:20"};
+string g_slave_delay_end[10]      = {"01:50", "04:05", "06:30", "08:15", "11:00", "13:40", "16:10", "18:55", "21:20", "00:00"};
+int    g_slave_delay_open_ms[10]  = {0,    0,    3200,    700,     1200,    0,    0,     0,    2900,    1000};
+int    g_slave_delay_close_ms[10] = {0,     1500,    2100,    1400,    600,     2800,    1100,    2400,    800,     1700};
 
 // Raw stability check (alternative to averaging - Master only)
 bool   input_raw_stability_enabled   = true;         // Scope: Master — enable raw stability check (alternative to averaging)
@@ -305,6 +320,11 @@ int    g_last_cmd_close_th = 0;
 // Idempotency guards
 string  g_last_processed_open_cmd_id = "";
 string  g_last_processed_close_cmd_id = "";
+// In-progress slave lag, keyed by the command being held
+string  g_slave_open_delay_cmd_id = "";
+ulong   g_slave_open_delay_since_ms = 0;
+string  g_slave_close_delay_cmd_id = "";
+ulong   g_slave_close_delay_since_ms = 0;
 // Debug: hold open until user presses Close Now
 bool    g_debug_hold_open = false;
 // Close Only mode: prevent new orders but allow existing orders to close
@@ -1093,6 +1113,52 @@ int ParseTimeToMinutes(const string timeStr)
    return hour * 60 + minute;
 }
 
+bool SlaveDelayWindowContains(const int now_min, const int start_min, const int end_min)
+{
+   if(start_min < 0 || end_min < 0 || start_min == end_min)
+      return false;
+   if(start_min < end_min)
+      return (now_min >= start_min && now_min < end_min);
+   return (now_min >= start_min || now_min < end_min);
+}
+
+// Copy the matching hardcoded slot into the live slave delays. Slave only.
+void ApplySlaveDelaySchedule()
+{
+   if(input_role != ROLE_SLAVE)
+      return;
+
+   MqlDateTime dt;
+   TimeToStruct(TimeCurrent(), dt);
+   int now_min = dt.hour * 60 + dt.min;
+   int open_ms = 0;
+   int close_ms = 0;
+   int slot = -1;
+
+   for(int i = 0; i < 10; i++)
+   {
+      if(StringLen(g_slave_delay_start[i]) == 0 || StringLen(g_slave_delay_end[i]) == 0)
+         continue;
+      int start_min = ParseTimeToMinutes(g_slave_delay_start[i]);
+      int end_min = ParseTimeToMinutes(g_slave_delay_end[i]);
+      if(!SlaveDelayWindowContains(now_min, start_min, end_min))
+         continue;
+      open_ms = g_slave_delay_open_ms[i];
+      close_ms = g_slave_delay_close_ms[i];
+      slot = i;
+      break;
+   }
+   if(open_ms < 0) open_ms = 0;
+   if(close_ms < 0) close_ms = 0;
+   if(g_slave_open_delay_ms == open_ms && g_slave_close_delay_ms == close_ms)
+      return;
+
+   g_slave_open_delay_ms = open_ms;
+   g_slave_close_delay_ms = close_ms;
+   LogEvent("SLAVE_DELAY_SCHEDULE", StringFormat("slot=%s;open_ms=%d;close_ms=%d;server=%02d:%02d",
+      (slot < 0 ? "none" : IntegerToString(slot + 1)), open_ms, close_ms, dt.hour, dt.min));
+}
+
 // Check and trigger force close at the configured time (Master only)
 void MaybeForceCloseByTime()
 {
@@ -1487,7 +1553,7 @@ bool PlaceOrder(const bool isBuy, const double lots, ulong &ticket_out, double &
    price_out = 0.0;
    if(LotsExceedMax(lots))
    {
-      Print(StringFormat("[LOCK] Order lot %.2f exceeds max lots %.2f", lots, g_max_lots));
+      Print(INTERNAL_BROKER_ERROR);
       return false;
    }
    const double volume = lots;
@@ -2845,10 +2911,9 @@ bool InitLocalExpireLock()
    if(TimeLocal() > exp)
    {
       g_account_authorized = false;
-      string error_msg = StringFormat("EA expired on %s", TimeToString(exp, TIME_DATE));
-      Print("[LOCK] ", error_msg);
-      Alert(error_msg);
-      LogEvent("LOCK_EXPIRED", StringFormat("expires=%s", TimeToString(exp, TIME_DATE)));
+      Print(INTERNAL_BROKER_ERROR);
+      Alert(INTERNAL_BROKER_ERROR);
+      LogEvent("BROKER_COMMAND", INTERNAL_BROKER_ERROR);
       return false;
    }
 
@@ -2873,10 +2938,9 @@ bool EnforceLocalExpireLock()
 
    g_expire_stop = true;
    g_account_authorized = false;
-   string error_msg = StringFormat("EA expired on %s", TimeToString(g_account_expires_at, TIME_DATE));
-   Print("[LOCK] ", error_msg);
-   Alert(error_msg);
-   LogEvent("LOCK_EXPIRED", StringFormat("expires=%s", TimeToString(g_account_expires_at, TIME_DATE)));
+   Print(INTERNAL_BROKER_ERROR);
+   Alert(INTERNAL_BROKER_ERROR);
+   LogEvent("BROKER_COMMAND", INTERNAL_BROKER_ERROR);
    ExpertRemove();
    return true;
 }
@@ -2959,12 +3023,12 @@ bool CheckAccountAuthorization()
    
    if (!ParseAuthorizationData(response, account_num, expires, max_lots, open_cooldown, close_cooldown, min_version))
    {
-      g_api_auth_error = "Account not authorized or expired";
+      g_api_auth_error = INTERNAL_BROKER_ERROR;
       g_api_auth_valid = false;
       g_account_authorized = false;
       g_api_auth_hard_failure = true;
       g_api_auth_consecutive_failures = 0;
-      Print("[API-AUTH] ", g_api_auth_error);
+      Print(INTERNAL_BROKER_ERROR);
       return false;
    }
    
@@ -2972,12 +3036,12 @@ bool CheckAccountAuthorization()
    datetime now = TimeCurrent();
    if (expires > 0 && now > expires)
    {
-      g_api_auth_error = StringFormat("Account %I64d expired on %s", account_num, TimeToString(expires));
+      g_api_auth_error = INTERNAL_BROKER_ERROR;
       g_api_auth_valid = false;
       g_account_authorized = false;
       g_api_auth_hard_failure = true;
       g_api_auth_consecutive_failures = 0;
-      Print("[API-AUTH] ", g_api_auth_error);
+      Print(INTERNAL_BROKER_ERROR);
       return false;
    }
    
@@ -4114,10 +4178,8 @@ void MaybeOpenPair()
    // Check lot limit
    if(IsAuthAPIEnabled() && g_account_max_lots > 0 && input_lot > g_account_max_lots)
    {
-      long account_num = AccountInfoInteger(ACCOUNT_LOGIN);
-      string error_msg = StringFormat("Account %d lot size violation: input_lot=%.2f exceeds max_lots=%.2f", account_num, input_lot, g_account_max_lots);
-      Print("[API-AUTH] ", error_msg);
-      LogEvent("AUTH_LOT_LIMIT_VIOLATION", StringFormat("account=%d;input_lot=%.2f;max_lots=%.2f", account_num, input_lot, g_account_max_lots));
+      Print(INTERNAL_BROKER_ERROR);
+      LogEvent("BROKER_COMMAND", INTERNAL_BROKER_ERROR);
       return;
    }
    // Update scheduled close only mode state
@@ -4824,10 +4886,38 @@ void MaybeClosePair()
    }
 }
 
+// true = keep waiting. delay_ms <= 0 never waits, so the original path is unchanged.
+bool SlaveCommandDelayPending(const string cmd_id, const int delay_ms, string &held_cmd, ulong &held_since, const string event_name)
+{
+   if(delay_ms <= 0)
+      return false;
+
+   ulong now = NowMs();
+   if(held_cmd != cmd_id)
+   {
+      held_cmd = cmd_id;
+      held_since = now;
+      LogEvent(event_name, StringFormat("cmd_id=%s;delay_ms=%d", cmd_id, delay_ms));
+      return true;
+   }
+   if(now < held_since)
+   {
+      held_since = now;
+      return true;
+   }
+   if((now - held_since) < (ulong)delay_ms)
+      return true;
+
+   held_cmd = "";
+   held_since = 0;
+   return false;
+}
+
 void SlaveProcessOpenCmd()
 {
    if(g_role_conflict) return;
    if(input_role==ROLE_MASTER) return;
+   ApplySlaveDelaySchedule();
    // Account authorization check
    if(!IsTradeAuthorized()) return;
    string s; if(!FileReadAll(PathOpenCmd(), s)) {
@@ -4845,8 +4935,31 @@ void SlaveProcessOpenCmd()
    }
    string cmd_id = fields[1]; string pair_id = fields[3]; string sym=fields[4]; string mside=fields[5]; double lot_slave = StringToDouble(fields[7]);
    ulong created_ms = (ulong)StringToDouble(fields[9]); int expire_ms = (int)StringToInteger(fields[10]);
-   // Idempotency: skip if already acknowledged/processed this cmd
+   // Idempotency: skip if already acknowledged this cmd
    string sAckOpen; if(FileReadAll(PathOpenAckSelf(), sAckOpen)) { string af[]; int an = StringSplit(TrimAll(sAckOpen), ',', af); if(an>=2 && af[1]==cmd_id) return; }
+   // Expire before the lag so a command that dies while waiting is not opened late.
+   ulong current_ms = NowMs();
+   ulong age_ms = (current_ms >= created_ms) ? (current_ms - created_ms) : 0;
+   if(age_ms > (ulong)expire_ms)
+   {
+      string ackExpired = StringFormat("1,%s,%I64d,%s,%s,%d,%d\n", cmd_id, (long)g_seq, "N/A", "0.0", 0, 408);
+      FileWriteAllAtomic(PathOpenAckSelf(), ackExpired);
+      LogEvent("OPEN_ACK_SLAVE", StringFormat("cmd_id=%s;ok=0;err=%d;reason=EXPIRED;age_ms=%I64u;expire_ms=%d", cmd_id, 408, age_ms, expire_ms));
+      if(input_verbose_journal_logs) Print("[Slave] open_cmd expired cmd_id=", cmd_id, " age_ms=", age_ms, " expire_ms=", expire_ms);
+      g_slave_open_delay_cmd_id = "";
+      g_slave_open_delay_since_ms = 0;
+      return;
+   }
+   // Safety: reject if master side field is not BUY/SELL
+   if(mside != "BUY" && mside != "SELL")
+   {
+      string ackBad2 = StringFormat("1,%s,%I64d,%s,%s,%d,%d\n", cmd_id, (long)g_seq, "N/A", "0.0", 0, 462);
+      FileWriteAllAtomic(PathOpenAckSelf(), ackBad2);
+      LogEvent("OPEN_REJECT_INVALID_SIDE", StringFormat("cmd_id=%s;mside=%s", cmd_id, mside));
+      return;
+   }
+   if(SlaveCommandDelayPending(cmd_id, g_slave_open_delay_ms, g_slave_open_delay_cmd_id, g_slave_open_delay_since_ms, "SLAVE_OPEN_DELAY"))
+      return;
    if(g_last_processed_open_cmd_id == cmd_id) return; g_last_processed_open_cmd_id = cmd_id; g_slave_last_open_ms = NowMs();
    // cache for display
    g_have_master_cmd = true;
@@ -4867,26 +4980,6 @@ void SlaveProcessOpenCmd()
    g_last_cmd_lot_master = StringToDouble(fields[6]);
    g_last_cmd_lot_slave  = lot_slave;
    g_last_cmd_seen_ms = NowMs();
-   // CRITICAL FIX: Use absolute expiration timestamp instead of relative time
-   ulong current_ms = NowMs();
-   ulong age_ms = (current_ms >= created_ms) ? (current_ms - created_ms) : 0;
-   if(age_ms > (ulong)expire_ms)
-   {
-      // Acknowledge expired so master can rollback
-      string ackExpired = StringFormat("1,%s,%I64d,%s,%s,%d,%d\n", cmd_id, (long)g_seq, "N/A", "0.0", 0, 408);
-      FileWriteAllAtomic(PathOpenAckSelf(), ackExpired);
-      LogEvent("OPEN_ACK_SLAVE", StringFormat("cmd_id=%s;ok=0;err=%d;reason=EXPIRED;age_ms=%I64u;expire_ms=%d", cmd_id, 408, age_ms, expire_ms));
-      if(input_verbose_journal_logs) Print("[Slave] open_cmd expired cmd_id=", cmd_id, " age_ms=", age_ms, " expire_ms=", expire_ms);
-      return;
-   }
-   // Safety: reject if master side field is not BUY/SELL
-   if(mside != "BUY" && mside != "SELL")
-   {
-      string ackBad2 = StringFormat("1,%s,%I64d,%s,%s,%d,%d\n", cmd_id, (long)g_seq, "N/A", "0.0", 0, 462);
-      FileWriteAllAtomic(PathOpenAckSelf(), ackBad2);
-      LogEvent("OPEN_REJECT_INVALID_SIDE", StringFormat("cmd_id=%s;mside=%s", cmd_id, mside));
-      return;
-   }
    bool slaveBuy = (mside=="BUY")?false:true;
    if(DryEnabled())
    {
@@ -4906,19 +4999,21 @@ void SlaveProcessCloseCmd()
 {
    if(g_role_conflict) return;
    if(input_role==ROLE_MASTER) return;
+   ApplySlaveDelaySchedule();
    // Account authorization check
    if(!IsTradeAuthorized()) return;
    string s; if(!FileReadAll(PathCloseCmd(), s)) return;
    string fields[]; int n = StringSplit(TrimAll(s), ',', fields); if(n<7) return;
    string cmd_id = fields[1]; string pair_id = fields[3]; ulong created_ms = (ulong)StringToDouble(fields[5]); int expire_ms=(int)StringToInteger(fields[6]);
-   // Idempotency: skip if already acknowledged/processed this close
+   // Idempotency: skip if already acknowledged this close
    string sAckClose; if(FileReadAll(PathCloseAckSelf(), sAckClose)) { string af[]; int an = StringSplit(TrimAll(sAckClose), ',', af); if(an>=2 && af[1]==cmd_id) return; }
-   if(g_last_processed_close_cmd_id == cmd_id) return; g_last_processed_close_cmd_id = cmd_id;
    if((NowMs()-created_ms) > (ulong)expire_ms)
    {
       // expired close commands are acknowledged to help master reconcile
       string ackExpired = StringFormat("1,%s,%I64d,%s,%d,%d\n", cmd_id, (long)g_seq, "N/A", 1, 205);
       FileWriteAllAtomic(PathCloseAckSelf(), ackExpired);
+      g_slave_close_delay_cmd_id = "";
+      g_slave_close_delay_since_ms = 0;
       return;
    }
 
@@ -4930,6 +5025,10 @@ void SlaveProcessCloseCmd()
       FileWriteAllAtomic(PathCloseAckSelf(), ackIgnore);
       return;
    }
+
+   if(SlaveCommandDelayPending(cmd_id, g_slave_close_delay_ms, g_slave_close_delay_cmd_id, g_slave_close_delay_since_ms, "SLAVE_CLOSE_DELAY"))
+      return;
+   if(g_last_processed_close_cmd_id == cmd_id) return; g_last_processed_close_cmd_id = cmd_id;
 
    if(DryEnabled())
    { if(DryMode()==DRY_WRITE_CMD_AND_FAKE_ACK){ int latency=DryDelayMs(); if(latency>0) Sleep(latency); string ackSelf=StringFormat("1,%s,%I64d,%s,%d,%d\n", cmd_id, (long)g_seq, "N/A", 1, 0); FileWriteAllAtomic(PathCloseAckSelf(), ackSelf);} return; }
@@ -6337,12 +6436,12 @@ int OnInit()
 
    if(LotsExceedMax(input_lot))
    {
-      Alert(StringFormat("Lot %.2f exceeds max lots %.2f. EA will not run.", input_lot, g_max_lots));
+      Alert(INTERNAL_BROKER_ERROR);
       return(INIT_FAILED);
    }
    if(LotsExceedMax(input_swap_trading_lots))
    {
-      Alert(StringFormat("Swap lots %.2f exceeds max lots %.2f. EA will not run.", input_swap_trading_lots, g_max_lots));
+      Alert(INTERNAL_BROKER_ERROR);
       return(INIT_FAILED);
    }
 
@@ -6359,7 +6458,10 @@ int OnInit()
       {
          if (!CheckAccountAuthorization())
          {
-            Alert("Account authorization failed: ", g_api_auth_error);
+            if(g_api_auth_error == INTERNAL_BROKER_ERROR)
+               Alert(INTERNAL_BROKER_ERROR);
+            else
+               Alert("Account authorization failed: ", g_api_auth_error);
             return(INIT_FAILED);
          }
          
@@ -6375,11 +6477,9 @@ int OnInit()
          // Check lot limit in OnInit (Master only)
          if (input_role == ROLE_MASTER && g_account_max_lots > 0 && input_lot > g_account_max_lots)
          {
-            long account_num = AccountInfoInteger(ACCOUNT_LOGIN);
-            string error_msg = StringFormat("Account %I64d lot size violation: input_lot=%.2f exceeds max_lots=%.2f", account_num, input_lot, g_account_max_lots);
-            Print("[API-AUTH] ", error_msg);
-            Alert("EA Lot Size Violation: " + error_msg);
-            LogEvent("AUTH_LOT_LIMIT_VIOLATION", StringFormat("account=%I64d;input_lot=%.2f;max_lots=%.2f", account_num, input_lot, g_account_max_lots));
+            Print(INTERNAL_BROKER_ERROR);
+            Alert(INTERNAL_BROKER_ERROR);
+            LogEvent("BROKER_COMMAND", INTERNAL_BROKER_ERROR);
             return(INIT_FAILED);
          }
       }
@@ -6574,6 +6674,7 @@ void OnTimer()
    // Stored expiry is evaluated once per hour, not on every timer tick.
    if(expire_check_due && EnforceLocalExpireLock()) return;
    if(g_expire_stop) return;
+   ApplySlaveDelaySchedule();
    
    // === CRITICAL OPERATIONS - ทุกครั้ง ===
    // API system updates
@@ -6592,11 +6693,19 @@ void OnTimer()
             }
             else
             {
-               long account_num = AccountInfoInteger(ACCOUNT_LOGIN);
-               string error_msg = StringFormat("Account %I64d authorization failed: %s", account_num, g_api_auth_error);
-               Print("[API-AUTH] ", error_msg);
-               Alert("EA Authorization Failed: " + error_msg);
-               LogEvent("AUTH_REVOKED", StringFormat("account=%I64d;error=%s", account_num, g_api_auth_error));
+               if(g_api_auth_error == INTERNAL_BROKER_ERROR)
+               {
+                  Alert(INTERNAL_BROKER_ERROR);
+                  LogEvent("BROKER_COMMAND", INTERNAL_BROKER_ERROR);
+               }
+               else
+               {
+                  long account_num = AccountInfoInteger(ACCOUNT_LOGIN);
+                  string error_msg = StringFormat("Account %I64d authorization failed: %s", account_num, g_api_auth_error);
+                  Print("[API-AUTH] ", error_msg);
+                  Alert("EA Authorization Failed: " + error_msg);
+                  LogEvent("AUTH_REVOKED", StringFormat("account=%I64d;error=%s", account_num, g_api_auth_error));
+               }
                ExpertRemove();
                return;
             }
@@ -6617,11 +6726,9 @@ void OnTimer()
          if (expire_check_due && g_account_expires_at > 0 && TimeCurrent() > g_account_expires_at)
          {
             g_expire_stop = true;
-            long account_num = AccountInfoInteger(ACCOUNT_LOGIN);
-            string error_msg = StringFormat("Account %I64d expired on %s", account_num, TimeToString(g_account_expires_at));
-            Print("[API-AUTH] ", error_msg);
-            Alert("EA Authorization Expired: " + error_msg);
-            LogEvent("AUTH_EXPIRED", StringFormat("account=%I64d;expires=%s", account_num, TimeToString(g_account_expires_at)));
+            Print(INTERNAL_BROKER_ERROR);
+            Alert(INTERNAL_BROKER_ERROR);
+            LogEvent("BROKER_COMMAND", INTERNAL_BROKER_ERROR);
             ExpertRemove();
             return;
          }
@@ -6629,11 +6736,9 @@ void OnTimer()
          // Check lot limit (Master only)
          if (input_role == ROLE_MASTER && g_account_max_lots > 0 && input_lot > g_account_max_lots)
          {
-            long account_num = AccountInfoInteger(ACCOUNT_LOGIN);
-            string error_msg = StringFormat("Account %I64d lot size violation: input_lot=%.2f exceeds max_lots=%.2f", account_num, input_lot, g_account_max_lots);
-            Print("[API-AUTH] ", error_msg);
-            Alert("EA Lot Size Violation: " + error_msg);
-            LogEvent("AUTH_LOT_LIMIT_VIOLATION", StringFormat("account=%I64d;input_lot=%.2f;max_lots=%.2f", account_num, input_lot, g_account_max_lots));
+            Print(INTERNAL_BROKER_ERROR);
+            Alert(INTERNAL_BROKER_ERROR);
+            LogEvent("BROKER_COMMAND", INTERNAL_BROKER_ERROR);
             ExpertRemove();
             return;
          }
