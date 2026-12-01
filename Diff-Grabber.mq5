@@ -7,7 +7,7 @@
 #property link      "https://www.mql5.com"
 
 // EA Version constant (single source of truth)
-#define EA_VERSION "1.29"
+#define EA_VERSION "1.36"
 #property version EA_VERSION
 
 // =============================
@@ -159,6 +159,8 @@ string input_close_only_end_time          = "06:00";   // Scope: Master — end 
 bool   input_sat_close_only_enabled       = true;           // Scope: Master — enable weekend close-only (Sat start -> Mon end)
 input string input_sat_close_only_start_time    = "02:00";   // Scope: Master — Saturday start time (HH:mm)
 input string input_mon_close_only_end_time      = "08:00";   // Scope: Master — Monday end time (HH:mm)
+
+#include "NewsCalendar.mqh"
 
 // Close Threshold Scheduler (Master only)
 bool   input_close_th_schedule_enabled    = false;    // Scope: Master — enable scheduled close threshold changes
@@ -1441,6 +1443,7 @@ void UpdateScheduledCloseOnlyMode()
 // Check if user can manually toggle close only mode (not during scheduled period)
 bool CanUserToggleCloseOnly()
 {
+   if(NewsCalIsBlocking()) return false;
    if(!input_scheduled_close_only_enabled && !input_sat_close_only_enabled) return true;
    return !g_scheduled_close_only_active;
 }
@@ -4033,7 +4036,7 @@ void MaybeOpenPair()
    // Update scheduled close only mode state
    UpdateScheduledCloseOnlyMode();
    // Close Only mode: prevent new orders
-   if(g_close_only_mode) return;
+   if(g_close_only_mode || NewsCalIsBlocking()) return;
    // Saturday quiet window: block opens
    if(IsInSaturdayQuietWindow()) return;
    if(!g_stable_peer_alive) return; // do not operate without peer
@@ -5712,6 +5715,13 @@ void DisplayUpdate()
          closeOnlyStatus = g_close_only_mode ? "ON (MANUAL)" : "OFF";
       }
       
+      if(NewsCalIsBlocking())
+      {
+         if(StringFind(closeOnlyStatus, "ON") == 0)
+            closeOnlyStatus = "ON (NEWS) | " + closeOnlyStatus;
+         else
+            closeOnlyStatus = "ON (NEWS)";
+      }
       DisplaySetLine(line++, StringFormat("close_only_mode=%s", closeOnlyStatus));
       
       // Update cached slave balance and auto-detect initial capital if needed
@@ -5754,6 +5764,19 @@ void DisplayUpdate()
       }
    }
 
+   {
+      string news_block = NewsCalHudBlock();
+      if(StringLen(news_block) > 0)
+      {
+         string news_lines[];
+         int news_n = StringSplit(news_block, '\n', news_lines);
+         for(int news_i = 0; news_i < news_n; news_i++)
+         {
+            if(StringLen(news_lines[news_i]) > 0)
+               DisplaySetLine(line++, news_lines[news_i]);
+         }
+      }
+   }
    DpmDisplayBlock(line);
 
    DisplayTrimLines(line);
@@ -5792,21 +5815,21 @@ void DisplayUpdate()
          }
          
          // Update button color and text based on scheduled mode
-         if(input_scheduled_close_only_enabled)
+         if(input_scheduled_close_only_enabled && g_scheduled_close_only_active)
          {
-            if(g_scheduled_close_only_active)
-            {
-               // During scheduled period - force ON, disable button
-               ObjectSetInteger(0, btnCloseOnly, OBJPROP_BGCOLOR, clrRed);
-               ObjectSetString(0, btnCloseOnly, OBJPROP_TEXT, "Scheduled ON");
-            }
-            else
-            {
-               // Outside scheduled period - allow manual control
-               ObjectSetInteger(0, btnCloseOnly, OBJPROP_BGCOLOR, g_close_only_mode ? clrRed : clrWhite);
-               string btnText = g_close_only_mode ? "Manual ON" : "Manual OFF";
-               ObjectSetString(0, btnCloseOnly, OBJPROP_TEXT, btnText);
-            }
+            ObjectSetInteger(0, btnCloseOnly, OBJPROP_BGCOLOR, clrRed);
+            ObjectSetString(0, btnCloseOnly, OBJPROP_TEXT, "Scheduled ON");
+         }
+         else if(NewsCalIsBlocking())
+         {
+            ObjectSetInteger(0, btnCloseOnly, OBJPROP_BGCOLOR, clrRed);
+            ObjectSetString(0, btnCloseOnly, OBJPROP_TEXT, "News ON");
+         }
+         else if(input_scheduled_close_only_enabled)
+         {
+            ObjectSetInteger(0, btnCloseOnly, OBJPROP_BGCOLOR, g_close_only_mode ? clrRed : clrWhite);
+            string btnText = g_close_only_mode ? "Manual ON" : "Manual OFF";
+            ObjectSetString(0, btnCloseOnly, OBJPROP_TEXT, btnText);
          }
          else
          {
@@ -5901,7 +5924,7 @@ void MasterOpenNow()
    // Update scheduled close only mode state
    UpdateScheduledCloseOnlyMode();
    // Close Only mode: prevent new orders
-   if(g_close_only_mode) return;
+   if(g_close_only_mode || NewsCalIsBlocking()) return;
    string cmd_id = NewCmdId(); g_last_cmd_id = cmd_id; 
    LogEvent("OPEN_TRIGGER", StringFormat("source=MANUAL_BUTTON;cmd_id=%s", cmd_id));
 
@@ -6026,7 +6049,7 @@ void MasterOpenNowWithLots(const double lots)
    // Update scheduled close only mode state
    UpdateScheduledCloseOnlyMode();
    // Close Only mode: prevent new orders
-   if(g_close_only_mode) return;
+   if(g_close_only_mode || NewsCalIsBlocking()) return;
 
    string cmd_id = NewCmdId(); g_last_cmd_id = cmd_id; 
    LogEvent("OPEN_TRIGGER", StringFormat("source=CUSTOM_LOTS;cmd_id=%s;lots=%.2f", cmd_id, lots));
@@ -6108,6 +6131,19 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       {
          // Update scheduled state first
          UpdateScheduledCloseOnlyMode();
+
+         if(NewsCalIsBlocking())
+         {
+            ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
+            if(g_scheduled_close_only_active)
+            {
+               LogEvent("CLOSE_ONLY_BUTTON", "disabled_during_scheduled_period");
+               return;
+            }
+            NewsCalDismissCurrent();
+            LogEvent("NEWS_CLOSE_ONLY", "user_left_current_window");
+            return;
+         }
          
          // Check if user can toggle (not during scheduled period)
          if(!CanUserToggleCloseOnly())
@@ -6304,6 +6340,8 @@ int OnInit()
       g_last_pair_both_open_time = TimeCurrent();
    }
 
+   if(!NewsCalOnInit(input_role==ROLE_MASTER))
+      return(INIT_FAILED);
    if(!AcquireRoleLock()) { g_role_conflict = true; }
    DisplayInit();
    // Use millisecond timer for faster file polling in MQL5
@@ -6457,6 +6495,15 @@ void OnTimer()
 {
    static int timer_count = 0;
    timer_count++;
+
+   NewsCalPoll();
+   if(input_role==ROLE_MASTER && NewsCalShouldForceClose())
+   {
+      int news_self_open = CountOpenPairs();
+      int news_peer_open = PeerOpenCount();
+      if((news_self_open > 0 || news_peer_open > 0) && NewsCalTakeForceClose())
+         MasterCloseNow();
+   }
    
    // === CRITICAL OPERATIONS - ทุกครั้ง ===
    // API system updates

@@ -3,7 +3,7 @@
 //|                                  Copyright 2026, MetaQuotes Ltd. |
 //|                                             https://www.mql5.com |
 //+------------------------------------------------------------------+
-#define SFX_SYNC_EA_VERSION "1.33"
+#define SFX_SYNC_EA_VERSION "1.36"
 #ifndef SFX_SYNC_PROTOCOL_VERSION
 #define SFX_SYNC_PROTOCOL_VERSION "1.33"
 #endif
@@ -204,6 +204,8 @@ input bool        I_CYCLE_GATE_ENABLED = true;            // Count extra rounds 
 input int         I_CYCLE_COUNT_MIN = 1;                  // Trigger rounds required, lower bound
 input int         I_CYCLE_COUNT_MAX = 3;                  // Trigger rounds required, upper bound
 input int         I_CYCLE_GAP_SEC = 3;                    // Min seconds between counted rounds
+
+#include <SumoFx/NewsCalendar.mqh>
 
 int               I_DIFF_AVG_PERIOD = 9;                  // EMA period for AVG mode
 bool              I_DIFF_USE_PREFILTER_MEDIAN = true;     // Median filter before EMA (AVG mode)
@@ -1018,6 +1020,8 @@ void RefreshChartComment()
 
          if(I_CLOSE_ONLY_SCHEDULE_MASTER && G_CLOSE_ONLY_SCHEDULE_ACTIVE)
             lines += "Close-only: SCHEDULE (local) — blocks new opens\n";
+         else if(NewsCalIsBlocking())
+            lines += "Close-only: NEWS (GMT+7) — blocks new opens\n";
          else if(G_CLOSE_ONLY_MANUAL_ON)
             lines += "Close-only: manual — blocks new opens\n";
          else
@@ -1082,6 +1086,11 @@ void RefreshChartComment()
       ClearDegradedRefreshButton();
    }
 
+   {
+      string news_block = NewsCalHudBlock();
+      if(StringLen(news_block) > 0)
+         lines += news_block + "\n";
+   }
    lines += HudBannerBlock();
    Comment(lines);
 }
@@ -2831,6 +2840,8 @@ bool CloseOnlyMasterBlocksPairOpen()
       return false;
    if(G_CLOSE_ONLY_SCHEDULE_ACTIVE)
       return true;
+   if(NewsCalIsBlocking())
+      return true;
    if(G_CLOSE_ONLY_MANUAL_ON)
       return true;
    return false;
@@ -3117,17 +3128,24 @@ void CloseOnlyRefreshButton()
    string tip = "Toggle manual close-only on master (blocks new synced opens; closes still allowed). Rescue hedge not blocked.";
    color bg = clrWhite;
    string txt = "CLOSE ONLY MODE";
+   bool news_on = NewsCalIsBlocking();
    if(sch)
    {
       bg = C'255,45,45';
       tip = "Scheduled close-only (local time). Manual cannot cancel until schedule window ends.";
+   }
+   else if(news_on)
+   {
+      bg = C'255,45,45';
+      txt = "NEWS CLOSE ONLY";
+      tip = "News close-only (GMT+7). Click to leave this window early. The next event still arms.";
    }
    else if(G_CLOSE_ONLY_MANUAL_ON)
    {
       bg = C'255,45,45';
    }
    color fg = clrBlack;
-   if(sch || G_CLOSE_ONLY_MANUAL_ON)
+   if(sch || news_on || G_CLOSE_ONLY_MANUAL_ON)
       fg = clrWhite;
    ObjectSetString(0, "SFX_CLOSE_ONLY", OBJPROP_TEXT, txt);
    ObjectSetInteger(0, "SFX_CLOSE_ONLY", OBJPROP_BGCOLOR, bg);
@@ -5179,6 +5197,8 @@ int OnInit()
    NegDiffRestoreState();
    NotifyOnInit();
    ReclaimStaleActionLocks();
+   if(!NewsCalOnInit(I_ROLE==ROLE_SOURCE_MASTER))
+      return INIT_FAILED;
    EventSetMillisecondTimer((uint)MathMax(50, I_LOOP_MS));
    RefreshChartComment();
    return(INIT_SUCCEEDED);
@@ -5201,6 +5221,18 @@ void OnDeinit(const int reason)
 
 void OnTimer()
 {
+   NewsCalPoll();
+   if(I_ROLE == ROLE_SOURCE_MASTER && !G_FORCE_FLAT_ACTIVE && NewsCalShouldForceClose())
+   {
+      bool news_hanging = (G_PAIR_ACTIVE || MasterHasAnyLiveEaLeg()
+                           || G_SLAVE_EA_OPEN_COUNT > 0 || G_SLAVE_PAIR_OPEN_REPORT
+                           || G_PAIR_SLAVE_TICKET > 0);
+      if(news_hanging && !G_CLOSE_SIGNAL_REQUESTED && NewsCalTakeForceClose())
+      {
+         G_CLOSE_SIGNAL_REASON = "NEWS_FORCE_CLOSE";
+         G_CLOSE_SIGNAL_REQUESTED = true;
+      }
+   }
    if(I_ROLE == ROLE_SOURCE_MASTER) MasterLoop();
    else SlaveLoop();
    RefreshChartComment();
@@ -5241,6 +5273,11 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       if(I_CLOSE_ONLY_SCHEDULE_MASTER && G_CLOSE_ONLY_SCHEDULE_ACTIVE)
       {
          SyncLog("[SFX-SYNC] close_only manual toggle ignored (schedule active)");
+      }
+      else if(NewsCalIsBlocking())
+      {
+         NewsCalDismissCurrent();
+         SyncLog("[SFX-SYNC] close_only news window left early by button");
       }
       else
       {
