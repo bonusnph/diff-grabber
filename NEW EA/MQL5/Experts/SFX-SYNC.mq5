@@ -3,7 +3,7 @@
 //|                                  Copyright 2026, MetaQuotes Ltd. |
 //|                                             https://www.mql5.com |
 //+------------------------------------------------------------------+
-#define SFX_SYNC_EA_VERSION "1.36"
+#define SFX_SYNC_EA_VERSION "1.38"
 #ifndef SFX_SYNC_PROTOCOL_VERSION
 #define SFX_SYNC_PROTOCOL_VERSION "1.33"
 #endif
@@ -99,12 +99,17 @@ struct DpmEvent
 // I_DPM_OPEN_TH1, I_DPM_OPEN_TH2, I_DPM_OPEN_TH3, I_DPM_CLOSE_TH1, I_DPM_CLOSE_TH2, I_DPM_CLOSE_TH3,
 // I_DIFF_ZONE_STABILITY_ENABLED, I_DIFF_ZONE_STABILITY_TICKS, I_DIFF_ZONE_NEGATIVE_THRESHOLD,
 // I_CLOSE_ONLY_SCHEDULE_MASTER, I_CLOSE_ONLY_MON_EN, I_CLOSE_ONLY_MON_START, I_CLOSE_ONLY_MON_END,
+// I_CLOSE_ONLY_MON2_EN, I_CLOSE_ONLY_MON2_START, I_CLOSE_ONLY_MON2_END,
 // I_CLOSE_ONLY_TUE_EN, I_CLOSE_ONLY_TUE_START, I_CLOSE_ONLY_TUE_END,
+// I_CLOSE_ONLY_TUE2_EN, I_CLOSE_ONLY_TUE2_START, I_CLOSE_ONLY_TUE2_END,
 // I_CLOSE_ONLY_WED_EN, I_CLOSE_ONLY_WED_START, I_CLOSE_ONLY_WED_END,
+// I_CLOSE_ONLY_WED2_EN, I_CLOSE_ONLY_WED2_START, I_CLOSE_ONLY_WED2_END,
 // I_CLOSE_ONLY_THU_EN, I_CLOSE_ONLY_THU_START, I_CLOSE_ONLY_THU_END,
+// I_CLOSE_ONLY_THU2_EN, I_CLOSE_ONLY_THU2_START, I_CLOSE_ONLY_THU2_END,
 // I_CLOSE_ONLY_FRI_EN, I_CLOSE_ONLY_FRI_START, I_CLOSE_ONLY_FRI_END,
+// I_CLOSE_ONLY_FRI2_EN, I_CLOSE_ONLY_FRI2_START, I_CLOSE_ONLY_FRI2_END,
 // I_CLOSE_ONLY_WEEKEND_ENABLED, I_CLOSE_ONLY_WEEKEND_START_CLOSE_ALL,
-// I_CLOSE_ONLY_WEEKEND_PRE_FRIDAY, I_CLOSE_ONLY_WEEKEND_START_SAT, I_CLOSE_ONLY_WEEKEND_END_MON,
+// I_CLOSE_ONLY_WEEKEND_PRE_FRIDAY, I_CLOSE_ONLY_WEEKEND_START_SAT, I_CLOSE_ONLY_WEEKEND_FLAT_SAT, I_CLOSE_ONLY_WEEKEND_END_MON,
 // I_DND_SCHEDULE_MASTER, I_DND_MON_EN, I_DND_MON_START, I_DND_MON_END,
 // I_DND_TUE_EN, I_DND_TUE_START, I_DND_TUE_END, I_DND_WED_EN, I_DND_WED_START, I_DND_WED_END,
 // I_DND_THU_EN, I_DND_THU_START, I_DND_THU_END, I_DND_FRI_EN, I_DND_FRI_START, I_DND_FRI_END,
@@ -119,6 +124,8 @@ string          I_MASTER_IP = "127.0.0.1";   // Slave only: master host or VPN I
 string          I_SECRET = "Password on this channel"; // Channel password (must match peer)
 ENUM_SIDE I_MASTER_SIDE = SIDE_AUTO;     // Side master trades; slave mirrors opposite
 input double    I_LOT = 0.01;                 // Lot per synced order side
+input bool      I_SLAVE_FIXED_LOT_ENABLED = false; // Slave uses a fixed lot and ignores the master lot
+input double    I_SLAVE_FIXED_LOT = 0.01;          // Slave fixed lot when the option above is on
 bool      I_DYN_LOT_ENABLED = false;         // Dynamic lot: enable adaptive lot sizing
 double    I_DYN_LOT_MIN = 0.01;              // Dynamic lot: lower bound (inclusive)
 double    I_DYN_LOT_MAX = 1.00;              // Dynamic lot: upper bound (inclusive)
@@ -256,23 +263,39 @@ bool              I_CLOSE_ONLY_SCHEDULE_MASTER = true;   // Master: time-based c
 bool              I_CLOSE_ONLY_MON_EN = false;             // Use Monday window
 string            I_CLOSE_ONLY_MON_START = "02:00";      // Monday begin HH:mm (local)
 string            I_CLOSE_ONLY_MON_END = "06:00";        // Monday end HH:mm (local)
+bool              I_CLOSE_ONLY_MON2_EN = true;             // Use Monday second window
+string            I_CLOSE_ONLY_MON2_START = "08:00";     // Monday second begin HH:mm (local)
+string            I_CLOSE_ONLY_MON2_END = "09:00";       // Monday second end HH:mm (local)
 bool              I_CLOSE_ONLY_TUE_EN = false;             // Use Tuesday window
 string            I_CLOSE_ONLY_TUE_START = "02:00";        // Tuesday begin HH:mm (local)
 string            I_CLOSE_ONLY_TUE_END = "06:00";        // Tuesday end HH:mm (local)
+bool              I_CLOSE_ONLY_TUE2_EN = true;             // Use Tuesday second window
+string            I_CLOSE_ONLY_TUE2_START = "08:00";       // Tuesday second begin HH:mm (local)
+string            I_CLOSE_ONLY_TUE2_END = "09:00";         // Tuesday second end HH:mm (local)
 bool              I_CLOSE_ONLY_WED_EN = false;             // Use Wednesday window
 string            I_CLOSE_ONLY_WED_START = "02:00";        // Wednesday begin HH:mm (local)
 string            I_CLOSE_ONLY_WED_END = "06:00";        // Wednesday end HH:mm (local)
+bool              I_CLOSE_ONLY_WED2_EN = true;             // Use Wednesday second window
+string            I_CLOSE_ONLY_WED2_START = "08:00";       // Wednesday second begin HH:mm (local)
+string            I_CLOSE_ONLY_WED2_END = "09:00";         // Wednesday second end HH:mm (local)
 bool              I_CLOSE_ONLY_THU_EN = true;              // Use Thursday window
 string            I_CLOSE_ONLY_THU_START = "01:00";        // Thursday begin HH:mm (local)
 string            I_CLOSE_ONLY_THU_END = "06:00";        // Thursday end HH:mm (local)
+bool              I_CLOSE_ONLY_THU2_EN = true;             // Use Thursday second window
+string            I_CLOSE_ONLY_THU2_START = "08:00";       // Thursday second begin HH:mm (local)
+string            I_CLOSE_ONLY_THU2_END = "09:00";         // Thursday second end HH:mm (local)
 bool              I_CLOSE_ONLY_FRI_EN = false;             // Use Friday window
 string            I_CLOSE_ONLY_FRI_START = "02:00";        // Friday begin HH:mm (local)
 string            I_CLOSE_ONLY_FRI_END = "06:00";        // Friday end HH:mm (local)
+bool              I_CLOSE_ONLY_FRI2_EN = true;             // Use Friday second window
+string            I_CLOSE_ONLY_FRI2_START = "08:00";       // Friday second begin HH:mm (local)
+string            I_CLOSE_ONLY_FRI2_END = "09:00";         // Friday second end HH:mm (local)
 
 bool              I_CLOSE_ONLY_WEEKEND_ENABLED = true;           // Weekend strip; combined with daily rows (OR)
 bool              I_CLOSE_ONLY_WEEKEND_START_CLOSE_ALL = true; // Saturday START: close all EA orders (master + slave)
 string            I_CLOSE_ONLY_WEEKEND_PRE_FRIDAY = "02:00"; // Friday time (local): PRE — enter close-only
-string            I_CLOSE_ONLY_WEEKEND_START_SAT = "03:00"; // Saturday (local): START time for close-all-orders (master+slave)
+string            I_CLOSE_ONLY_WEEKEND_START_SAT = "01:00"; // Saturday (local): enter close-only
+string            I_CLOSE_ONLY_WEEKEND_FLAT_SAT = "02:00";  // Saturday (local): force close all EA orders (master+slave)
 string            I_CLOSE_ONLY_WEEKEND_END_MON = "07:00";    // Monday time (local): END — leave close-only
 
 bool              I_DND_SCHEDULE_MASTER = true;             // Master: time-based do-not-disturb (local clock)
@@ -747,6 +770,7 @@ void RefreshChartComment()
          lines += MinBalanceHudLines();
          lines += HudStopsLine();
          lines += PlanHudLine();
+         lines += SlaveFixedLotHudLine();
 
          lines += "\n";
          lines += LockHudMasterCommentLine();
@@ -760,7 +784,9 @@ void RefreshChartComment()
    {
       lines += "ROLE: SLAVE\n";
       lines += StringFormat("Slave connects to Master port: %d\n", (int)I_PORT);
-      lines += StringFormat("Master host (I_MASTER_IP): %s\n\n", I_MASTER_IP);
+      lines += StringFormat("Master host (I_MASTER_IP): %s\n", I_MASTER_IP);
+      lines += SlaveFixedLotHudLine();
+      lines += "\n";
       if(G_SLAVE_DUP_CHANNEL_SHUTDOWN)
       {
          lines += "Status: MASTER REJECT — channel already has a slave.\n";
@@ -865,6 +891,8 @@ void SyncLogSessionStart()
       dir
    );
    SyncLog(hdr);
+   if(I_SLAVE_FIXED_LOT_ENABLED)
+      SyncLog(StringFormat("[SFX-SYNC] SLAVE_FIXED_LOT on lot=%.2f", ResolveSlaveOpenLot(I_SLAVE_FIXED_LOT)));
 }
 
 void SyncLogSessionStop(const int reason)
@@ -1521,6 +1549,25 @@ double AlignOpenLot(double lot)
    if(vmin > 0.0 && lot < vmin)
       lot = vmin;
    return NormalizeDouble(lot, 2);
+}
+
+// Master lot is unchanged. When the switch is off, the returned value is the
+// master lot exactly, so open, recover, and close keep the previous path.
+double ResolveSlaveOpenLot(const double masterLot)
+{
+   if(!I_SLAVE_FIXED_LOT_ENABLED)
+      return masterLot;
+   double lot = I_SLAVE_FIXED_LOT;
+   if(lot <= 0.0)
+      lot = 0.01;
+   return AlignOpenLot(lot);
+}
+
+string SlaveFixedLotHudLine()
+{
+   if(!I_SLAVE_FIXED_LOT_ENABLED)
+      return "";
+   return StringFormat("Slave lot: fixed %.2f\n", ResolveSlaveOpenLot(I_SLAVE_FIXED_LOT));
 }
 
 long PlanLogin()
@@ -2795,6 +2842,47 @@ void CloseOnlyGetDayParams(const int dow, bool &en, int &sm, int &em)
    }
 }
 
+void CloseOnlyGetDayParams2(const int dow, bool &en, int &sm, int &em)
+{
+   en = false;
+   sm = -1;
+   em = -1;
+   switch(dow)
+   {
+      case 0:
+         break;
+      case 1:
+         en = I_CLOSE_ONLY_MON2_EN;
+         sm = CloseOnlyParseHmToMinutes(I_CLOSE_ONLY_MON2_START);
+         em = CloseOnlyParseHmToMinutes(I_CLOSE_ONLY_MON2_END);
+         break;
+      case 2:
+         en = I_CLOSE_ONLY_TUE2_EN;
+         sm = CloseOnlyParseHmToMinutes(I_CLOSE_ONLY_TUE2_START);
+         em = CloseOnlyParseHmToMinutes(I_CLOSE_ONLY_TUE2_END);
+         break;
+      case 3:
+         en = I_CLOSE_ONLY_WED2_EN;
+         sm = CloseOnlyParseHmToMinutes(I_CLOSE_ONLY_WED2_START);
+         em = CloseOnlyParseHmToMinutes(I_CLOSE_ONLY_WED2_END);
+         break;
+      case 4:
+         en = I_CLOSE_ONLY_THU2_EN;
+         sm = CloseOnlyParseHmToMinutes(I_CLOSE_ONLY_THU2_START);
+         em = CloseOnlyParseHmToMinutes(I_CLOSE_ONLY_THU2_END);
+         break;
+      case 5:
+         en = I_CLOSE_ONLY_FRI2_EN;
+         sm = CloseOnlyParseHmToMinutes(I_CLOSE_ONLY_FRI2_START);
+         em = CloseOnlyParseHmToMinutes(I_CLOSE_ONLY_FRI2_END);
+         break;
+      case 6:
+         break;
+      default:
+         break;
+   }
+}
+
 int CloseOnlyPrevDow(const int dow)
 {
    if(dow == 0)
@@ -2877,12 +2965,26 @@ void CloseOnlyUpdateSchedule()
    int sy = -1, ey = -1;
    CloseOnlyGetDayParams(CloseOnlyPrevDow(dow), en_y, sy, ey);
 
+   bool en_t2 = false;
+   int st2 = -1, et2 = -1;
+   CloseOnlyGetDayParams2(dow, en_t2, st2, et2);
+
+   bool en_y2 = false;
+   int sy2 = -1, ey2 = -1;
+   CloseOnlyGetDayParams2(CloseOnlyPrevDow(dow), en_y2, sy2, ey2);
+
    bool active = false;
    if(CloseOnlyInSameDayWindow(now_m, st, et, en_t))
       active = true;
    if(CloseOnlyInOvernightEvening(now_m, st, et, en_t))
       active = true;
    if(CloseOnlyInOvernightMorning(now_m, sy, ey, en_y))
+      active = true;
+   if(CloseOnlyInSameDayWindow(now_m, st2, et2, en_t2))
+      active = true;
+   if(CloseOnlyInOvernightEvening(now_m, st2, et2, en_t2))
+      active = true;
+   if(CloseOnlyInOvernightMorning(now_m, sy2, ey2, en_y2))
       active = true;
    if(CloseOnlyInWeekendWindow(dow, now_m))
       active = true;
@@ -3352,11 +3454,11 @@ void CloseOnlyTryWeekendCloseAll()
    if((int)z.day_of_week != 6)
       return;
 
-   const int start_m = CloseOnlyParseHmToMinutes(I_CLOSE_ONLY_WEEKEND_START_SAT);
-   if(start_m < 0)
+   const int flat_m = CloseOnlyParseHmToMinutes(I_CLOSE_ONLY_WEEKEND_FLAT_SAT);
+   if(flat_m < 0)
       return;
    const int now_m = (int)z.hour * 60 + (int)z.min;
-   if(now_m < start_m)
+   if(now_m < flat_m)
       return;
 
    const int sat_key = (int)z.year * 10000 + (int)z.mon * 100 + (int)z.day;
@@ -3688,14 +3790,15 @@ void MonitorForceFlatState()
 
 string BuildOpenIntent()
 {
-   const double lot_now = G_OPEN_LOT_SLAVE;
+   const double lot_master = G_OPEN_LOT_SLAVE;
+   const double lot_slave = ResolveSlaveOpenLot(lot_master);
    return StringFormat(
       "OPEN_INTENT;%s;%s;%s;%.2f;%.2f;%d;%d;%d;%d",
       G_OPEN_TX_ID,
       G_SYMBOL,
       G_OPEN_SIDE,
-      lot_now,
-      lot_now,
+      lot_master,
+      lot_slave,
       I_SLIPPAGE,
       I_OPEN_ROLLBACK_TIMEOUT_MS,
       G_APPLY_TP_PTS,
@@ -3721,10 +3824,11 @@ string DiffCloseParenLabel()
 void PrintLogMasterOpenIntent(const string tag)
 {
    const string intent_label = (tag == "DIFF_OPEN") ? DiffOpenParenLabel() : tag;
-   const double lot_now = G_OPEN_LOT_SLAVE;
+   const double lot_master = G_OPEN_LOT_SLAVE;
+   const double lot_slave = ResolveSlaveOpenLot(lot_master);
    string line = StringFormat(
       "[SFX-SYNC] OPEN_INTENT_OUT %s tx_id=%s symbol=%s side_master=%s lot_m=%.2f lot_s=%.2f open_mode=%d tp=%d sl=%d",
-      intent_label, G_OPEN_TX_ID, G_SYMBOL, G_OPEN_SIDE, lot_now, lot_now, (int)I_OPEN_MODE,
+      intent_label, G_OPEN_TX_ID, G_SYMBOL, G_OPEN_SIDE, lot_master, lot_slave, (int)I_OPEN_MODE,
       G_APPLY_TP_PTS, G_APPLY_SL_PTS
    );
    ExpertPrintLn(line);
@@ -4667,12 +4771,15 @@ void HandleSlaveIncomingPacket(const string msg)
    {
       string txid = p[1];
       string side = p[3];
-      double lot_slave = StringToDouble(p[5]);
+      const double lot_received = StringToDouble(p[5]);
+      double lot_slave = ResolveSlaveOpenLot(lot_received);
       ENUM_ORDER_TYPE type = (side == "BUY") ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
       string ln = StringFormat(
          "[SFX-SYNC] OPEN_INTENT_IN tx_id=%s symbol=%s master_side=%s lot_slave=%.2f exec_type=%d",
          txid, G_SYMBOL, side, lot_slave, (int)type
       );
+      if(I_SLAVE_FIXED_LOT_ENABLED)
+         ln += StringFormat(" received=%.2f slave_fixed=1", lot_received);
       ExpertPrintLn(ln);
       SyncLog(ln);
 
