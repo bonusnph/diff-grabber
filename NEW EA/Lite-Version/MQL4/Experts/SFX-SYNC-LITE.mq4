@@ -9,9 +9,9 @@ double G_LITE_MAX_LOT = 0.10;
 // Last server date the EA may run (inclusive). Stops at 00:00 the next server day.
 datetime G_LITE_EXPIRE_DATE = D'2026.12.01';
 
-#define SFX_SYNC_EA_VERSION "1.38"
+#define SFX_SYNC_EA_VERSION "1.39"
 #ifndef SFX_SYNC_PROTOCOL_VERSION
-#define SFX_SYNC_PROTOCOL_VERSION "1.33"
+#define SFX_SYNC_PROTOCOL_VERSION "1.39"
 #endif
 
 #property copyright "Copyright 2026, MetaQuotes Ltd."
@@ -235,31 +235,31 @@ bool              I_CLOSE_ONLY_SCHEDULE_MASTER = true;   // Master: time-based c
 bool              I_CLOSE_ONLY_MON_EN = false;             // Use Monday window
 string            I_CLOSE_ONLY_MON_START = "02:00";      // Monday begin HH:mm (local)
 string            I_CLOSE_ONLY_MON_END = "06:00";        // Monday end HH:mm (local)
-bool              I_CLOSE_ONLY_MON2_EN = true;             // Use Monday second window
+bool              I_CLOSE_ONLY_MON2_EN = false;             // Use Monday second window
 string            I_CLOSE_ONLY_MON2_START = "08:00";     // Monday second begin HH:mm (local)
 string            I_CLOSE_ONLY_MON2_END = "09:00";       // Monday second end HH:mm (local)
 bool              I_CLOSE_ONLY_TUE_EN = false;             // Use Tuesday window
 string            I_CLOSE_ONLY_TUE_START = "02:00";        // Tuesday begin HH:mm (local)
 string            I_CLOSE_ONLY_TUE_END = "06:00";        // Tuesday end HH:mm (local)
-bool              I_CLOSE_ONLY_TUE2_EN = true;             // Use Tuesday second window
+bool              I_CLOSE_ONLY_TUE2_EN = false;             // Use Tuesday second window
 string            I_CLOSE_ONLY_TUE2_START = "08:00";       // Tuesday second begin HH:mm (local)
 string            I_CLOSE_ONLY_TUE2_END = "09:00";         // Tuesday second end HH:mm (local)
 bool              I_CLOSE_ONLY_WED_EN = false;             // Use Wednesday window
 string            I_CLOSE_ONLY_WED_START = "02:00";        // Wednesday begin HH:mm (local)
 string            I_CLOSE_ONLY_WED_END = "06:00";        // Wednesday end HH:mm (local)
-bool              I_CLOSE_ONLY_WED2_EN = true;             // Use Wednesday second window
+bool              I_CLOSE_ONLY_WED2_EN = false;             // Use Wednesday second window
 string            I_CLOSE_ONLY_WED2_START = "08:00";       // Wednesday second begin HH:mm (local)
 string            I_CLOSE_ONLY_WED2_END = "09:00";         // Wednesday second end HH:mm (local)
 bool              I_CLOSE_ONLY_THU_EN = true;              // Use Thursday window
 string            I_CLOSE_ONLY_THU_START = "01:00";        // Thursday begin HH:mm (local)
 string            I_CLOSE_ONLY_THU_END = "06:00";        // Thursday end HH:mm (local)
-bool              I_CLOSE_ONLY_THU2_EN = true;             // Use Thursday second window
+bool              I_CLOSE_ONLY_THU2_EN = false;             // Use Thursday second window
 string            I_CLOSE_ONLY_THU2_START = "08:00";       // Thursday second begin HH:mm (local)
 string            I_CLOSE_ONLY_THU2_END = "09:00";         // Thursday second end HH:mm (local)
 bool              I_CLOSE_ONLY_FRI_EN = false;             // Use Friday window
 string            I_CLOSE_ONLY_FRI_START = "02:00";        // Friday begin HH:mm (local)
 string            I_CLOSE_ONLY_FRI_END = "06:00";        // Friday end HH:mm (local)
-bool              I_CLOSE_ONLY_FRI2_EN = true;             // Use Friday second window
+bool              I_CLOSE_ONLY_FRI2_EN = false;             // Use Friday second window
 string            I_CLOSE_ONLY_FRI2_START = "08:00";       // Friday second begin HH:mm (local)
 string            I_CLOSE_ONLY_FRI2_END = "09:00";         // Friday second end HH:mm (local)
 
