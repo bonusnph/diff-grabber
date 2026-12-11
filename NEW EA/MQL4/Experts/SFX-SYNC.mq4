@@ -245,7 +245,7 @@ int               I_DPM_CLOSE_TH1  = 15;    // DPM close threshold level 1 (pts)
 int               I_DPM_CLOSE_TH2  = 25;    // DPM close threshold level 2 (pts)
 int               I_DPM_CLOSE_TH3  = 40;    // DPM close threshold level 3 (pts)
 
-bool              I_FILL_AUDIT_ENABLED = false; // Fill audit: log request vs fill, HUD slippage flag
+bool              I_FILL_AUDIT_ENABLED = true;  // Fill audit: log request vs fill, HUD slippage flag
 int               I_FILL_AUDIT_GAP_PTS = 10;    // Fill audit: flag when signal minus realized gap reaches this (pts)
 int               I_FILL_AUDIT_HOLD_SEC = 30;   // Fill audit: seconds to keep latest slippage detail on HUD
 
