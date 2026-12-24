@@ -42,7 +42,7 @@ export const POST: RequestHandler = async () => {
 		const capitals = await storage.getUnitInitialCapitals();
 		const snapshot = await storage.getSnapshotPL();
 		const summaries = await storage.getAccountSummaries();
-		const wallet = await storage.getExternalWallet();
+		const wallets = await storage.getExternalWallets();
 
 		const sumWd = noteTotal(unitWithdrawals);
 		const sumDp = noteTotal(unitDeposits);
@@ -143,11 +143,11 @@ export const POST: RequestHandler = async () => {
 					amount: item.amount,
 					note: item.note
 				})),
-			wallet: {
+			wallets: wallets.map((wallet) => ({
 				name: wallet.name,
 				balance: wallet.balance,
 				updatedAt: wallet.updated_at
-			}
+			}))
 		});
 
 		const sent = await sendAlertEmail(to, mail);

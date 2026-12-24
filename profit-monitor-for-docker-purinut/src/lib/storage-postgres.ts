@@ -16,7 +16,7 @@ import type {
 	PlAlertSettings,
 	PlAlertState
 } from './types.js';
-import { normalizeExternalWallet } from './external-wallet-model.js';
+import { normalizeExternalWallets, walletsNeedPersist } from './external-wallet-model.js';
 import {
 	defaultPlAlertSettings,
 	defaultPlAlertState,
@@ -663,21 +663,48 @@ class PostgresStorage {
 		return normalizeUnitNoteMap(parseJson(await this.getSetting('unit_deposits'), {}));
 	}
 
-	async setExternalWallet(wallet: ExternalWallet): Promise<void> {
-		const next = normalizeExternalWallet(wallet);
-		const current = await this.getExternalWallet();
-		const balanceChanged = next.balance !== current.balance;
-		const nameOnly = !balanceChanged && next.name !== current.name;
-		if (!nameOnly && (balanceChanged || next.updated_at)) {
-			next.updated_at = new Date().toISOString();
-		} else {
-			next.updated_at = current.updated_at;
+	async setExternalWallets(wallets: ExternalWallet[]): Promise<void> {
+		const next = normalizeExternalWallets(wallets);
+		const current = await this.getExternalWallets();
+		const currentById = new Map(current.map((wallet) => [wallet.id, wallet]));
+		const stamped = next.map((wallet) => {
+			const previous = currentById.get(wallet.id);
+			if (!previous) {
+				return {
+					...wallet,
+					updated_at: wallet.balance !== 0 || wallet.updated_at ? new Date().toISOString() : wallet.updated_at
+				};
+			}
+			const balanceChanged = wallet.balance !== previous.balance;
+			const nameOnly = !balanceChanged && wallet.name !== previous.name;
+			if (!nameOnly && (balanceChanged || (wallet.updated_at && wallet.updated_at !== previous.updated_at))) {
+				return { ...wallet, updated_at: new Date().toISOString() };
+			}
+			return { ...wallet, updated_at: previous.updated_at };
+		});
+		await this.setSetting('external_wallet', JSON.stringify(stamped));
+	}
+
+	async getExternalWallets(): Promise<ExternalWallet[]> {
+		const raw = parseJson(await this.getSetting('external_wallet'), null);
+		const wallets = normalizeExternalWallets(raw);
+		if (walletsNeedPersist(raw, wallets)) {
+			await this.setSetting('external_wallet', JSON.stringify(wallets));
 		}
-		await this.setSetting('external_wallet', JSON.stringify(next));
+		return wallets;
+	}
+
+	async setExternalWallet(wallet: ExternalWallet): Promise<void> {
+		const current = await this.getExternalWallets();
+		const next = current.length > 0 ? [...current] : [];
+		if (next.length === 0) next.push(wallet);
+		else next[0] = { ...next[0], ...wallet, id: wallet.id || next[0].id };
+		await this.setExternalWallets(next);
 	}
 
 	async getExternalWallet(): Promise<ExternalWallet> {
-		return normalizeExternalWallet(parseJson(await this.getSetting('external_wallet'), null));
+		const wallets = await this.getExternalWallets();
+		return wallets[0];
 	}
 
 	async getAccountHistory(accountNumber: string, limit: number = 100): Promise<AccountData[]> {

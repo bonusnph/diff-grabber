@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount, onDestroy, tick } from 'svelte';
 	import type { AccountSummary, CurrencySettings, DashboardStats, EquityWarningState, ExternalWallet, FxQuote, LotsDisplaySettings, OrderInfo, PendingWithdrawal, PlAlertSettings, PlAlertState } from '$lib/types.js';
-	import { EXTERNAL_WALLET_NAME_MAX, defaultExternalWallet, normalizeExternalWallet, roundMoney } from '$lib/external-wallet-model.js';
+	import { EXTERNAL_WALLET_NAME_MAX, createExternalWallet, defaultExternalWallets, normalizeExternalWallets, roundMoney, totalWalletBalance } from '$lib/external-wallet-model.js';
 	import { PENDING_NOTE_MAX_LENGTH } from '$lib/pending-withdrawal-model.js';
 	import { defaultPlAlertSettings, defaultPlAlertState } from '$lib/pl-alert-model.js';
 	import {
@@ -46,10 +46,11 @@
 	}> = [];
 	let unitWithdrawals: Record<number, number> = {};
 	let unitDeposits: Record<number, number> = {};
-	let externalWallet: ExternalWallet = defaultExternalWallet();
-	let settingsWalletCredit = 0;
+	let externalWallets: ExternalWallet[] = defaultExternalWallets();
+	let settingsWalletCredits: Record<string, number> = {};
 	let walletPrompt: { kind: 'dp-note' | 'settings-dp'; unit: number; previous: number; next: number } | null = null;
 	let walletPromptSaving = false;
+	let walletPromptSelectedId = '';
 	const AUTO_WD_PENDING_NOTE = 'สร้างอัตโนมัติจากการปรับค่า WD';
 	let wdPrompt: { kind: 'wd-note' | 'settings-wd'; unit: number; previous: number; next: number } | null = null;
 	let wdPromptAccount = '';
@@ -66,11 +67,12 @@
 		account: string;
 		note: string;
 	} | null = null;
-	let walletNameEditing = false;
+	let walletNameEditingId: string | null = null;
 	let walletNameDraft = '';
-	let walletAdjustOpen = false;
+	let walletAdjustId: string | null = null;
 	let walletAdjustValue = '';
 	let walletAdjustSaving = false;
+	let pendingDeleteWalletId = '';
 	let pendingWithdrawals: PendingWithdrawal[] = [];
 	let pendingDialogAccount: AccountSummary | null = null;
 	let pendingAmount = '';
@@ -354,7 +356,7 @@
 		draftBrokerMargins = cloneJson(unitBrokerMinMargins || {});
 		draftWithdrawals = { ...unitWithdrawals };
 		draftDeposits = { ...unitDeposits };
-		settingsWalletCredit = 0;
+		settingsWalletCredits = {};
 		settingsSaveError = '';
 		stagedWdPendings = [];
 		clearSettingsGroupDraft();
@@ -367,7 +369,7 @@
 	}
 
 	function closeSettings() {
-		settingsWalletCredit = 0;
+		settingsWalletCredits = {};
 		settingsSaveError = '';
 		stagedWdPendings = [];
 		clearSettingsGroupDraft();
@@ -505,7 +507,7 @@
 				unitStats = data.unitStats || [];
 				unitWithdrawals = data.unitWithdrawals || {};
 				unitDeposits = data.unitDeposits || {};
-				if (data.externalWallet) externalWallet = normalizeExternalWallet(data.externalWallet);
+				applyExternalWallets(data.externalWallets ?? data.externalWallet);
 				pendingWithdrawals = Array.isArray(data.pendingWithdrawals) ? data.pendingWithdrawals : [];
 				latestUpdate = (summaries || []).reduce((latest, a) => {
 					const t = new Date(a.last_update).getTime();
@@ -706,7 +708,7 @@
 			unitBrokerMinMargins = data.unit_broker_min_margins || {};
 			unitWithdrawals = data.unit_withdrawals || {};
 			unitDeposits = data.unit_deposits || {};
-			if (data.external_wallet) externalWallet = normalizeExternalWallet(data.external_wallet);
+			applyExternalWallets(data.external_wallets ?? data.external_wallet);
 			plAlertSettings = data.pl_alert || defaultPlAlertSettings();
 			plAlertState = data.pl_alert_state || defaultPlAlertState();
 			equityWarningState = normalizeEquityWarningState(data.equity_warning_state);
@@ -864,7 +866,7 @@
 				const data = await response.json();
 				unitWithdrawals = data.unit_withdrawals || {};
 				unitDeposits = data.unit_deposits || {};
-				if (data.external_wallet) externalWallet = normalizeExternalWallet(data.external_wallet);
+				applyExternalWallets(data.external_wallets ?? data.external_wallet);
 				await fetchData();
 				return true;
 			}
@@ -874,25 +876,60 @@
 		return false;
 	}
 
-	async function saveExternalWallet() {
+	function applyExternalWallets(raw: unknown) {
+		if (raw === undefined || raw === null) return;
+		if (walletNameEditingId || walletAdjustId || walletPromptSaving || walletPrompt || pendingDeleteTarget) return;
+		externalWallets = normalizeExternalWallets(raw);
+		if (!walletPromptSelectedId || !externalWallets.some((wallet) => wallet.id === walletPromptSelectedId)) {
+			walletPromptSelectedId = externalWallets[0]?.id ?? '';
+		}
+		if (!pendingDeleteWalletId || !externalWallets.some((wallet) => wallet.id === pendingDeleteWalletId)) {
+			pendingDeleteWalletId = externalWallets[0]?.id ?? '';
+		}
+	}
+
+	function walletById(id: string): ExternalWallet | undefined {
+		return externalWallets.find((wallet) => wallet.id === id);
+	}
+
+	function selectedWallet(id: string): ExternalWallet {
+		return walletById(id) ?? externalWallets[0];
+	}
+
+	function walletBalanceForPrompt(id: string, includeSettingsCredit: boolean): number {
+		const wallet = selectedWallet(id);
+		const credit = includeSettingsCredit ? settingsWalletCredits[wallet.id] || 0 : 0;
+		return roundMoney(wallet.balance + credit);
+	}
+
+	function patchWallet(id: string, patch: Partial<ExternalWallet>) {
+		externalWallets = externalWallets.map((wallet) => (wallet.id === id ? { ...wallet, ...patch } : wallet));
+	}
+
+	async function saveExternalWallets() {
 		try {
 			const response = await fetch('/api/settings', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ external_wallet: externalWallet })
+				body: JSON.stringify({ external_wallets: externalWallets })
 			});
 			if (response.ok) {
 				const data = await response.json();
-				externalWallet = normalizeExternalWallet(data.external_wallet);
+				externalWallets = normalizeExternalWallets(data.external_wallets ?? data.external_wallet);
 				await fetchData();
 			}
 		} catch (error) {
-			console.error('Error updating external wallet:', error);
+			console.error('Error updating external wallets:', error);
 		}
 	}
 
 	function walletEffect(previous: number, next: number): number {
 		return roundMoney(previous - next);
+	}
+
+	function openWalletPrompt(prompt: { kind: 'dp-note' | 'settings-dp'; unit: number; previous: number; next: number }) {
+		walletPromptSelectedId = externalWallets[0]?.id ?? '';
+		walletPrompt = prompt;
 	}
 
 	async function handleUnitWithdrawalChange(unit: number, event: Event) {
@@ -912,7 +949,7 @@
 		unitDeposits = { ...unitDeposits, [unit]: next };
 		const saved = await saveUnitNotes();
 		if (!saved || next === previous) return;
-		walletPrompt = { kind: 'dp-note', unit, previous, next };
+		openWalletPrompt({ kind: 'dp-note', unit, previous, next });
 	}
 
 	function parseNoteAddAmount(raw: string | number): number {
@@ -974,7 +1011,7 @@
 		noteAdd = null;
 		noteAddAmount = '';
 		if (side === 'dp' && next !== previous) {
-			walletPrompt = { kind: 'dp-note', unit, previous, next };
+			openWalletPrompt({ kind: 'dp-note', unit, previous, next });
 		}
 		if (side === 'wd' && next !== previous) {
 			openWdPrompt({ kind: 'wd-note', unit, previous, next });
@@ -1004,13 +1041,13 @@
 		const next = parseNoteInput(event);
 		revertNoteInput(event, previous);
 		if (next === previous || wdPrompt || walletPrompt) return;
-		walletPrompt = { kind: 'settings-dp', unit, previous, next };
+		openWalletPrompt({ kind: 'settings-dp', unit, previous, next });
 	}
 
 	function requestSettingsDpClear(unit: number) {
 		const previous = unitNoteAmount(draftDeposits, unit);
 		if (previous <= 0 || wdPrompt || walletPrompt) return;
-		walletPrompt = { kind: 'settings-dp', unit, previous, next: 0 };
+		openWalletPrompt({ kind: 'settings-dp', unit, previous, next: 0 });
 	}
 
 	function requestSettingsGroupClear(unit: number) {
@@ -1055,23 +1092,29 @@
 		if (!walletPrompt || walletPromptSaving) return;
 		const prompt = walletPrompt;
 		const effect = walletEffect(prompt.previous, prompt.next);
+		const walletId = walletPromptSelectedId || externalWallets[0]?.id || '';
 		if (prompt.kind === 'settings-dp') {
 			if (pendingGroupWd && pendingGroupWd.unit === prompt.unit) applyPendingGroupWd();
 			draftDeposits = { ...draftDeposits, [prompt.unit]: prompt.next };
-			if (applyToWallet) settingsWalletCredit = roundMoney(settingsWalletCredit + effect);
+			if (applyToWallet && walletId) {
+				settingsWalletCredits = {
+					...settingsWalletCredits,
+					[walletId]: roundMoney((settingsWalletCredits[walletId] || 0) + effect)
+				};
+			}
 			clearSettingsGroupDraft();
 			walletPrompt = null;
 			return;
 		}
 		walletPrompt = null;
-		if (!applyToWallet || effect === 0) return;
+		if (!applyToWallet || effect === 0 || !walletId) return;
 		walletPromptSaving = true;
-		externalWallet = {
-			...externalWallet,
-			balance: roundMoney(externalWallet.balance + effect),
+		const wallet = selectedWallet(walletId);
+		patchWallet(walletId, {
+			balance: roundMoney(wallet.balance + effect),
 			updated_at: new Date().toISOString()
-		};
-		await saveExternalWallet();
+		});
+		await saveExternalWallets();
 		walletPromptSaving = false;
 	}
 
@@ -1181,12 +1224,12 @@
 				wdPromptAccount = '';
 				wdPromptNote = '';
 				wdPromptError = '';
-				walletPrompt = {
+				openWalletPrompt({
 					kind: 'settings-dp',
 					unit: prompt.unit,
 					previous: unitNoteAmount(draftDeposits, prompt.unit),
 					next: 0
-				};
+				});
 				return;
 			}
 			if (staged) stagedWdPendings = [...stagedWdPendings, staged];
@@ -1219,48 +1262,62 @@
 		wdPromptNote = '';
 	}
 
-	function startWalletNameEdit() {
-		walletNameDraft = externalWallet.name;
-		walletNameEditing = true;
+	function startWalletNameEdit(wallet: ExternalWallet) {
+		walletNameDraft = wallet.name;
+		walletNameEditingId = wallet.id;
 	}
 
 	function cancelWalletNameEdit() {
-		walletNameEditing = false;
+		walletNameEditingId = null;
 		walletNameDraft = '';
 	}
 
 	function commitWalletName() {
-		const name = walletNameDraft.trim().slice(0, EXTERNAL_WALLET_NAME_MAX) || 'Wallet';
-		walletNameEditing = false;
+		if (!walletNameEditingId) return;
+		const wallet = walletById(walletNameEditingId);
+		const fallback = wallet?.name || 'Wallet #1';
+		const name = walletNameDraft.trim().slice(0, EXTERNAL_WALLET_NAME_MAX) || fallback;
+		const editingId = walletNameEditingId;
+		walletNameEditingId = null;
 		walletNameDraft = '';
-		if (name === externalWallet.name) return;
-		externalWallet = { ...externalWallet, name };
-		void saveExternalWallet();
+		if (!wallet || name === wallet.name) return;
+		patchWallet(editingId, { name });
+		void saveExternalWallets();
 	}
 
-	function openWalletAdjust() {
-		walletAdjustValue = String(externalWallet.balance);
-		walletAdjustOpen = true;
+	function openWalletAdjust(wallet: ExternalWallet) {
+		walletAdjustValue = String(wallet.balance);
+		walletAdjustId = wallet.id;
 	}
 
 	function closeWalletAdjust() {
 		if (walletAdjustSaving) return;
-		walletAdjustOpen = false;
+		walletAdjustId = null;
 	}
 
 	async function applyWalletAdjust() {
-		if (walletAdjustSaving) return;
+		if (walletAdjustSaving || !walletAdjustId) return;
 		const parsed = parseFloat(walletAdjustValue);
 		if (!Number.isFinite(parsed)) return;
 		walletAdjustSaving = true;
-		externalWallet = {
-			...externalWallet,
+		patchWallet(walletAdjustId, {
 			balance: roundMoney(parsed),
 			updated_at: new Date().toISOString()
-		};
-		await saveExternalWallet();
+		});
+		await saveExternalWallets();
 		walletAdjustSaving = false;
-		walletAdjustOpen = false;
+		walletAdjustId = null;
+	}
+
+	async function addExternalWallet() {
+		externalWallets = [...externalWallets, createExternalWallet(externalWallets)];
+		await saveExternalWallets();
+	}
+
+	async function removeExternalWallet(id: string) {
+		if (externalWallets.length <= 1) return;
+		externalWallets = externalWallets.filter((wallet) => wallet.id !== id);
+		await saveExternalWallets();
 	}
 
 	let adjustingPLUnits: Set<number> = new Set();
@@ -1581,6 +1638,7 @@
 	}
 
 	function requestPendingDelete(entry: PendingWithdrawal) {
+		pendingDeleteWalletId = externalWallets[0]?.id ?? '';
 		pendingDeleteTarget = entry;
 	}
 
@@ -1639,12 +1697,15 @@
 				pendingWithdrawals = Array.isArray(data.pendingWithdrawals) ? data.pendingWithdrawals : [];
 				pendingDeleteTarget = null;
 				if (addToWallet) {
-					externalWallet = {
-						...externalWallet,
-						balance: roundMoney(externalWallet.balance + credit),
-						updated_at: new Date().toISOString()
-					};
-					await saveExternalWallet();
+					const walletId = pendingDeleteWalletId || externalWallets[0]?.id;
+					const wallet = walletId ? selectedWallet(walletId) : null;
+					if (wallet) {
+						patchWallet(wallet.id, {
+							balance: roundMoney(wallet.balance + credit),
+							updated_at: new Date().toISOString()
+						});
+						await saveExternalWallets();
+					}
 				}
 			}
 		} catch (error) {
@@ -1747,12 +1808,16 @@ function truncateWithEllipsis(name: string, max: number = 6): string {
 					currency: draftCurrency,
 					lots_display: draftLotsDisplay
 			};
-			if (settingsWalletCredit !== 0) {
-				settingsBody.external_wallet = {
-					...externalWallet,
-					balance: roundMoney(externalWallet.balance + settingsWalletCredit),
-					updated_at: new Date().toISOString()
-				};
+			if (Object.values(settingsWalletCredits).some((credit) => credit !== 0)) {
+				settingsBody.external_wallets = externalWallets.map((wallet) => {
+					const credit = settingsWalletCredits[wallet.id] || 0;
+					if (credit === 0) return wallet;
+					return {
+						...wallet,
+						balance: roundMoney(wallet.balance + credit),
+						updated_at: new Date().toISOString()
+					};
+				});
 			}
 			const response = await fetch('/api/settings', {
 				method: 'POST',
@@ -3112,47 +3177,77 @@ function truncateWithEllipsis(name: string, max: number = 6): string {
 				</div>
 			</div>
 			<div class="py-5 border-t border-stone-700/60">
-				<div class="flex items-start justify-between gap-3">
-					<div class="min-w-0">
-						{#if walletNameEditing}
-							<form class="flex items-center gap-2" on:submit|preventDefault={commitWalletName}>
-								<input
-									type="text"
-									maxlength={EXTERNAL_WALLET_NAME_MAX}
-									bind:value={walletNameDraft}
-									class="w-40 min-h-11 border border-stone-600 bg-stone-700 text-[#f5f5f5] rounded-md px-2 text-sm focus:ring-1 focus:ring-[#f5f5f5] focus:border-[#f5f5f5]"
-									aria-label="Wallet name"
-								/>
-								<button type="submit" class="min-h-11 px-3 text-sm text-[#f5f5f5]">Save</button>
-								<button type="button" on:click={cancelWalletNameEdit} class="min-h-11 px-2 text-sm text-[#ececec]">Cancel</button>
-							</form>
-						{:else}
-							<div class="flex items-center gap-2 min-w-0">
-								<h3 class="text-base font-semibold text-[#f5f5f5] truncate">{externalWallet.name}</h3>
-								<button
-									type="button"
-									on:click={startWalletNameEdit}
-									class="shrink-0 min-h-9 px-2 text-xs text-[#ececec] hover:text-[#f5f5f5]"
-								>
-									Edit
-								</button>
-							</div>
-						{/if}
-					</div>
+				<div class="flex items-center justify-between gap-3 mb-4">
+					<h3 class="text-base font-semibold text-[#f5f5f5]">Wallets</h3>
 					<button
 						type="button"
-						on:click={openWalletAdjust}
-						disabled={!revealBookValues}
-						class="shrink-0 min-h-11 px-3 rounded-md text-sm font-medium bg-stone-700 text-[#f5f5f5] hover:bg-stone-600 disabled:opacity-40"
+						on:click={() => void addExternalWallet()}
+						class="shrink-0 min-h-11 px-3 rounded-md text-sm font-medium bg-stone-700 text-[#f5f5f5] hover:bg-stone-600"
 					>
-						Adjust to latest
+						Add wallet
 					</button>
 				</div>
-				<div class="mt-3 fac-display text-4xl sm:text-5xl font-extrabold tracking-tight tabular-nums text-[#f5f5f5] leading-none">
-					{moneyLine(externalWallet.balance, '', revealBookValues)}
+				<div class="space-y-5">
+					{#each externalWallets as wallet (wallet.id)}
+						<div class="border border-stone-700/60 rounded-xl p-4">
+							<div class="flex items-start justify-between gap-3">
+								<div class="min-w-0">
+									{#if walletNameEditingId === wallet.id}
+										<form class="flex items-center gap-2" on:submit|preventDefault={commitWalletName}>
+											<input
+												type="text"
+												maxlength={EXTERNAL_WALLET_NAME_MAX}
+												bind:value={walletNameDraft}
+												class="w-40 min-h-11 border border-stone-600 bg-stone-700 text-[#f5f5f5] rounded-md px-2 text-sm focus:ring-1 focus:ring-[#f5f5f5] focus:border-[#f5f5f5]"
+												aria-label="Wallet name"
+											/>
+											<button type="submit" class="min-h-11 px-3 text-sm text-[#f5f5f5]">Save</button>
+											<button type="button" on:click={cancelWalletNameEdit} class="min-h-11 px-2 text-sm text-[#ececec]">Cancel</button>
+										</form>
+									{:else}
+										<div class="flex items-center gap-2 min-w-0">
+											<h3 class="text-base font-semibold text-[#f5f5f5] truncate">{wallet.name}</h3>
+											<button
+												type="button"
+												on:click={() => startWalletNameEdit(wallet)}
+												class="shrink-0 min-h-9 px-2 text-xs text-[#ececec] hover:text-[#f5f5f5]"
+											>
+												Edit
+											</button>
+											{#if externalWallets.length > 1}
+												<button
+													type="button"
+													on:click={() => void removeExternalWallet(wallet.id)}
+													class="shrink-0 min-h-9 px-2 text-xs text-[#ececec] hover:text-[#f5f5f5]"
+												>
+													Remove
+												</button>
+											{/if}
+										</div>
+									{/if}
+								</div>
+								<button
+									type="button"
+									on:click={() => openWalletAdjust(wallet)}
+									disabled={!revealBookValues}
+									class="shrink-0 min-h-11 px-3 rounded-md text-sm font-medium bg-stone-700 text-[#f5f5f5] hover:bg-stone-600 disabled:opacity-40"
+								>
+									Adjust to latest
+								</button>
+							</div>
+							<div class="mt-3 fac-display text-4xl sm:text-5xl font-extrabold tracking-tight tabular-nums text-[#f5f5f5] leading-none">
+								{moneyLine(wallet.balance, '', revealBookValues)}
+							</div>
+							{#if wallet.updated_at}
+								<div class="mt-2 text-xs text-[#ececec] tabular-nums">Updated {formatLocalDateTime(wallet.updated_at)}</div>
+							{/if}
+						</div>
+					{/each}
 				</div>
-				{#if externalWallet.updated_at}
-					<div class="mt-2 text-xs text-[#ececec] tabular-nums">Updated {formatLocalDateTime(externalWallet.updated_at)}</div>
+				{#if externalWallets.length > 1}
+					<div class="mt-4 text-sm text-[#ececec] tabular-nums">
+						Total {moneyLine(totalWalletBalance(externalWallets), '', revealBookValues)}
+					</div>
 				{/if}
 			</div>
 		{/if}
@@ -3647,7 +3742,7 @@ function truncateWithEllipsis(name: string, max: number = 6): string {
 					<fieldset>
 						<legend class="block text-sm font-medium text-[#f5f5f5] mb-2">WD / DP Notes</legend>
 						<p class="text-xs text-[#ececec] mb-2">
-							Each unit group has WD on the left and DP on the right. Edit a value, clear one side, or clear the group. DP changes can update Wallet, and WD changes can add a pending withdrawal, using the same prompts as the dashboard. Notes and those follow-ups apply when you press Save.
+							Each unit group has WD on the left and DP on the right. Edit a value, clear one side, or clear the group. DP changes can update a selected Wallet, and WD changes can add a pending withdrawal, using the same prompts as the dashboard. Notes and those follow-ups apply when you press Save.
 						</p>
 						<div class="space-y-2 max-h-96 overflow-y-auto pr-1">
 							{#each settingsNoteUnits as unit}
@@ -4000,8 +4095,19 @@ function truncateWithEllipsis(name: string, max: number = 6): string {
 						· {pendingDeleteTarget.note}
 					{/if}
 				</p>
+				<label class="block text-[11px] text-[#ececec] mb-3">
+					Add to wallet
+					<select
+						bind:value={pendingDeleteWalletId}
+						class="mt-1 w-full min-h-11 border border-stone-600 bg-stone-700 text-[#f5f5f5] rounded-md px-2 text-sm focus:ring-1 focus:ring-[#f5f5f5] focus:border-[#f5f5f5]"
+					>
+						{#each externalWallets as wallet (wallet.id)}
+							<option value={wallet.id}>{wallet.name}</option>
+						{/each}
+					</select>
+				</label>
 				<p class="text-sm text-[#ececec] mb-4 tabular-nums">
-					Add to Wallet: {moneyLine(externalWallet.balance, '', true)} → {moneyLine(roundMoney(externalWallet.balance + pendingDeleteTarget.amount), '', true)}
+					Add to {selectedWallet(pendingDeleteWalletId).name}: {moneyLine(selectedWallet(pendingDeleteWalletId).balance, '', true)} → {moneyLine(roundMoney(selectedWallet(pendingDeleteWalletId).balance + pendingDeleteTarget.amount), '', true)}
 				</p>
 				<div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-3">
 					<button
@@ -4106,7 +4212,8 @@ function truncateWithEllipsis(name: string, max: number = 6): string {
 
 {#if walletPrompt}
 	{@const effect = walletEffect(walletPrompt.previous, walletPrompt.next)}
-	{@const before = walletPrompt.kind === 'settings-dp' ? roundMoney(externalWallet.balance + settingsWalletCredit) : externalWallet.balance}
+	{@const selected = selectedWallet(walletPromptSelectedId)}
+	{@const before = walletBalanceForPrompt(selected.id, walletPrompt.kind === 'settings-dp')}
 	{@const after = roundMoney(before + effect)}
 	<div
 		class="duo-sheet fixed inset-0 bg-black/60 backdrop-blur-sm z-[80] flex items-center justify-center p-4 sm:p-6"
@@ -4146,12 +4253,23 @@ function truncateWithEllipsis(name: string, max: number = 6): string {
 						WD Note for this group is cleared together with this DP Note. Closing this dialog keeps both notes.
 					</p>
 				{/if}
+				<label class="block text-[11px] text-[#ececec] mb-3">
+					Wallet
+					<select
+						bind:value={walletPromptSelectedId}
+						class="mt-1 w-full min-h-11 border border-stone-600 bg-stone-700 text-[#f5f5f5] rounded-md px-2 text-sm focus:ring-1 focus:ring-[#f5f5f5] focus:border-[#f5f5f5]"
+					>
+						{#each externalWallets as wallet (wallet.id)}
+							<option value={wallet.id}>{wallet.name}</option>
+						{/each}
+					</select>
+				</label>
 				<p class="text-sm text-[#f5f5f5] mb-1 tabular-nums">
 					Difference {formatNumber(Math.abs(effect), false)}
-					{effect >= 0 ? 'added to Wallet' : 'deducted from Wallet'}
+					{effect >= 0 ? `added to ${selected.name}` : `deducted from ${selected.name}`}
 				</p>
 				<p class="text-sm text-[#ececec] mb-4 tabular-nums">
-					Wallet {formatNumber(before, false)} → {formatNumber(after, false)}
+					{selected.name} {formatNumber(before, false)} → {formatNumber(after, false)}
 				</p>
 				<div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-3">
 					{#if walletPrompt.kind === 'settings-dp'}
@@ -4455,7 +4573,7 @@ function truncateWithEllipsis(name: string, max: number = 6): string {
 				</button>
 				<h3 id="summary-email-title" class="text-lg font-semibold text-[#f5f5f5] mb-2 pr-10">Send summary email?</h3>
 				<p class="text-sm text-[#ececec] {snapshot ? 'mb-2' : 'mb-4'}">
-					The current overview, each unit group, broker totals, pending withdrawals, and wallet will be sent to {plAlertSettings.recipientEmail}.
+					The current overview, each unit group, broker totals, pending withdrawals, and wallets will be sent to {plAlertSettings.recipientEmail}.
 				</p>
 				{#if snapshot}
 					<p class="text-sm text-[#ececec] mb-4">The snapshot profit is included.</p>
@@ -4486,7 +4604,8 @@ function truncateWithEllipsis(name: string, max: number = 6): string {
 	</div>
 {/if}
 
-{#if walletAdjustOpen}
+{#if walletAdjustId}
+	{@const adjustingWallet = selectedWallet(walletAdjustId)}
 	<div
 		class="duo-sheet fixed inset-0 bg-black/60 backdrop-blur-sm z-[80] flex items-center justify-center p-4 sm:p-6"
 		on:click={closeWalletAdjust}
@@ -4515,8 +4634,8 @@ function truncateWithEllipsis(name: string, max: number = 6): string {
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
 					</svg>
 				</button>
-				<h3 id="wallet-adjust-title" class="text-lg font-semibold text-[#f5f5f5] mb-2 pr-10">Adjust Wallet</h3>
-				<p class="text-sm text-[#ececec] mb-3 tabular-nums">Recorded {formatNumber(externalWallet.balance, false)}</p>
+				<h3 id="wallet-adjust-title" class="text-lg font-semibold text-[#f5f5f5] mb-2 pr-10">Adjust {adjustingWallet.name}</h3>
+				<p class="text-sm text-[#ececec] mb-3 tabular-nums">Recorded {formatNumber(adjustingWallet.balance, false)}</p>
 				<label class="block text-[11px] text-[#ececec] mb-4">
 					Latest actual balance
 					<input

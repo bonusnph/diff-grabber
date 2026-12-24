@@ -5,7 +5,7 @@ import { schedulePlAlertEvaluation } from '$lib/pl-alerts.js';
 import { normalizePlAlertSettings } from '$lib/pl-alert-model.js';
 import { normalizeCurrencySettings } from '$lib/currency.js';
 import { normalizeLotsDisplay } from '$lib/lots-display.js';
-import { normalizeExternalWallet } from '$lib/external-wallet-model.js';
+import { normalizeExternalWallets } from '$lib/external-wallet-model.js';
 import { resolveFxQuotes } from '$lib/fx-rate.js';
 
 function normalizeUnitNotes(raw: unknown): Record<number, number> | null {
@@ -23,6 +23,7 @@ function normalizeUnitNotes(raw: unknown): Record<number, number> | null {
 async function settingsPayload() {
 	const currency = await storage.getCurrencySettings();
 	const { fx, thb } = await resolveFxQuotes(currency);
+	const externalWallets = await storage.getExternalWallets();
 	return {
 		initial_capital: await storage.getInitialCapital(),
 		unit_initial_capitals: await storage.getUnitInitialCapitals(),
@@ -32,7 +33,8 @@ async function settingsPayload() {
 		unit_broker_min_margins: await storage.getUnitBrokerMinMargins(),
 		unit_withdrawals: await storage.getUnitWithdrawals(),
 		unit_deposits: await storage.getUnitDeposits(),
-		external_wallet: await storage.getExternalWallet(),
+		external_wallets: externalWallets,
+		external_wallet: externalWallets[0],
 		snapshot: await storage.getSnapshotPL(),
 		pl_alert: await storage.getPlAlertSettings(),
 		pl_alert_state: await storage.getPlAlertState(),
@@ -50,7 +52,7 @@ export const GET: RequestHandler = async () => {
 
 export const POST: RequestHandler = async ({ request }) => {
 	try {
-		const { initial_capital, unit_initial_capitals, total_active_accounts, unit_warning_equity_percentages, unit_mappings, unit_broker_min_margins, unit_withdrawals, unit_deposits, external_wallet, snapshot, clear_snapshot, pl_alert, currency, lots_display } = await request.json();
+		const { initial_capital, unit_initial_capitals, total_active_accounts, unit_warning_equity_percentages, unit_mappings, unit_broker_min_margins, unit_withdrawals, unit_deposits, external_wallet, external_wallets, snapshot, clear_snapshot, pl_alert, currency, lots_display } = await request.json();
 		// Snapshot operations (optional)
 		if (clear_snapshot === true) {
 			console.log('Clearing snapshot from database...');
@@ -150,11 +152,16 @@ export const POST: RequestHandler = async ({ request }) => {
 			await storage.setUnitDeposits(normalized);
 		}
 
-		if (external_wallet !== undefined) {
-			if (typeof external_wallet !== 'object' || external_wallet === null || Array.isArray(external_wallet)) {
+		if (external_wallets !== undefined) {
+			if (!Array.isArray(external_wallets)) {
+				return json({ error: 'Invalid external wallets' }, { status: 400 });
+			}
+			await storage.setExternalWallets(normalizeExternalWallets(external_wallets));
+		} else if (external_wallet !== undefined) {
+			if (typeof external_wallet !== 'object' || external_wallet === null) {
 				return json({ error: 'Invalid external wallet' }, { status: 400 });
 			}
-			await storage.setExternalWallet(normalizeExternalWallet(external_wallet));
+			await storage.setExternalWallets(normalizeExternalWallets(external_wallet));
 		}
 
 		if (pl_alert !== undefined) {

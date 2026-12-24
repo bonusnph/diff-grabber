@@ -62,7 +62,7 @@ export interface SummaryEmailData {
 	units: SummaryEmailUnit[];
 	brokers: SummaryBroker[];
 	pending: SummaryPending[];
-	wallet: SummaryWallet;
+	wallets: SummaryWallet[];
 }
 
 export interface SummaryEmail {
@@ -215,9 +215,17 @@ export function buildSummaryEmail(data: SummaryEmailData): SummaryEmail {
 		}
 	}
 	textLines.push('');
-	textLines.push(data.wallet.name || 'Wallet');
-	textLines.push(formatPlain(data.wallet.balance));
-	if (data.wallet.updatedAt) textLines.push(`Updated ${formatStamp(data.wallet.updatedAt)}`);
+	const wallets = data.wallets.length > 0 ? data.wallets : [{ name: 'Wallet #1', balance: 0, updatedAt: '' }];
+	for (const wallet of wallets) {
+		textLines.push(wallet.name || 'Wallet');
+		textLines.push(formatPlain(wallet.balance));
+		if (wallet.updatedAt) textLines.push(`Updated ${formatStamp(wallet.updatedAt)}`);
+	}
+	if (wallets.length > 1) {
+		const total = wallets.reduce((sum, wallet) => sum + wallet.balance, 0);
+		textLines.push('Total');
+		textLines.push(formatPlain(total));
+	}
 
 	const fact = (label: string, value: string, color = '#f5f5f5') => `
 		<td valign="top" style="padding:14px 12px 0 0;color:#9a9a9a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:11px;letter-spacing:0.06em;text-transform:uppercase;">
@@ -403,13 +411,27 @@ export function buildSummaryEmail(data: SummaryEmailData): SummaryEmail {
             </table>
           </td>
         </tr>
-        <tr>
+        ${(data.wallets.length > 0 ? data.wallets : [{ name: 'Wallet #1', balance: 0, updatedAt: '' }])
+					.map(
+						(wallet) => `<tr>
           <td style="padding-top:28px;">
-            <div style="color:#f5f5f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:16px;font-weight:650;">${escapeHtml(data.wallet.name || 'Wallet')}</div>
-            <div style="padding-top:6px;color:#f5f5f5;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:32px;font-weight:800;letter-spacing:-0.03em;">${escapeHtml(formatPlain(data.wallet.balance))}</div>
-            ${data.wallet.updatedAt ? `<div style="padding-top:6px;color:#9a9a9a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:12px;">Updated ${escapeHtml(formatStamp(data.wallet.updatedAt))}</div>` : ''}
+            <div style="color:#f5f5f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:16px;font-weight:650;">${escapeHtml(wallet.name || 'Wallet')}</div>
+            <div style="padding-top:6px;color:#f5f5f5;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:32px;font-weight:800;letter-spacing:-0.03em;">${escapeHtml(formatPlain(wallet.balance))}</div>
+            ${wallet.updatedAt ? `<div style="padding-top:6px;color:#9a9a9a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:12px;">Updated ${escapeHtml(formatStamp(wallet.updatedAt))}</div>` : ''}
           </td>
-        </tr>
+        </tr>`
+					)
+					.join('')}
+        ${
+					data.wallets.length > 1
+						? `<tr>
+          <td style="padding-top:20px;">
+            <div style="color:#f5f5f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:16px;font-weight:650;">Total</div>
+            <div style="padding-top:6px;color:#f5f5f5;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:32px;font-weight:800;letter-spacing:-0.03em;">${escapeHtml(formatPlain(data.wallets.reduce((sum, wallet) => sum + wallet.balance, 0)))}</div>
+          </td>
+        </tr>`
+						: ''
+				}
         <tr>
           <td style="padding-top:28px;color:#7a7a7a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;font-size:12px;line-height:1.5;">
             ${escapeHtml(when)} · Asia/Bangkok<br>Amounts in USD · Profit Monitor

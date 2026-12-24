@@ -12,7 +12,8 @@ export const GET: RequestHandler = async () => {
 		const unitWithdrawals = await storage.getUnitWithdrawals();
 		const unitDeposits = await storage.getUnitDeposits();
 		const pendingWithdrawals = await storage.getPendingWithdrawals();
-		const externalWallet = await storage.getExternalWallet();
+		const externalWallets = await storage.getExternalWallets();
+		const externalWallet = externalWallets[0];
 		const snapshot = await storage.getSnapshotPL();
 		const plAlertState = await storage.getPlAlertState();
 		const plAlertSettings = await storage.getPlAlertSettings();
@@ -40,6 +41,7 @@ export const GET: RequestHandler = async () => {
 			unitDeposits,
 			pendingWithdrawals,
 			externalWallet,
+			externalWallets,
 			snapshot: snapshot ? { kind: snapshot.kind, value: snapshot.value, timestamp: snapshot.timestamp } : null,
 			snapshotDelta,
 			plAlert: {

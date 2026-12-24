@@ -44,6 +44,7 @@ export interface DashboardStats {
 }
 
 export interface ExternalWallet {
+	id: string;
 	name: string;
 	balance: number;
 	updated_at: string;
