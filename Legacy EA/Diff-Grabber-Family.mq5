@@ -7,13 +7,13 @@
 #property link      "https://www.mql5.com"
 
 // EA Version constant (single source of truth)
-#define EA_VERSION "1.36"
+#define EA_VERSION "1.37"
 #define INTERNAL_BROKER_ERROR "Internal broker command error"
 #property version EA_VERSION
 
 // Local expiry lock. Used only when input_api_auth_enabled = false (no API).
 // Format: "YYYY.MM.DD" — EA stops after 23:59:59 local PC time on this date. Empty = no lock.
-string g_lock_expire_date = "2026.12.14";
+string g_lock_expire_date = "2026.12.27";
 // Re-check stored expiry once per hour. Init still validates immediately.
 int    g_expire_check_interval_sec = 3600;
 bool   g_expire_stop = false;
@@ -75,21 +75,26 @@ int    input_open_threshold_points    = 20;            // Scope: Master — open
 int    input_close_threshold_points   = 20;             // Scope: Master — close threshold (points). Previous: 20
 int    input_open_cooldown_seconds    = 900;           // Scope: Master — open cooldown after an open. Previous: 300
 int    input_close_cooldown_seconds   = 180;           // Scope: Master — close cooldown after both sides opened. Previous: 60
+// Cooldown rolls once when that timer starts. The value is inclusive.
+// A false flag uses the matching input cooldown.
+bool   g_open_cooldown_random_enabled  = false;
+int    g_open_cooldown_min_seconds    = 900;
+int    g_open_cooldown_max_seconds    = 1800;
+bool   g_close_cooldown_random_enabled = true;
+int    g_close_cooldown_min_seconds   = 900;
+int    g_close_cooldown_max_seconds   = 3600;
 int    input_max_open_pairs           = 1;             // Scope: Master — max concurrent pairs
 
-// Live slave lag in milliseconds. ApplySlaveDelaySchedule overwrites these.
-// 0 = act immediately. Not an EA input. Keep each value under the master ack timeout.
-int    g_slave_open_delay_ms          = 0;
-int    g_slave_close_delay_ms         = 0;
-
-// Ten hardcoded slave-delay slots. Broker server time. End is exclusive.
-// First matching slot wins. An empty start or end disables that slot.
-// No match restores both delays to 0. Edit the same index on every row.
-// slot:  1        2        3        4        5        6        7        8        9        10
-string g_slave_delay_start[10]    = {"00:00", "01:50", "04:05", "06:30", "08:15", "11:00", "13:40", "16:10", "18:55", "21:20"};
-string g_slave_delay_end[10]      = {"01:50", "04:05", "06:30", "08:15", "11:00", "13:40", "16:10", "18:55", "21:20", "00:00"};
-int    g_slave_delay_open_ms[10]  = {0,    0,    3200,    700,     1200,    0,    0,     0,    2900,    1000};
-int    g_slave_delay_close_ms[10] = {0,     1500,    2100,    1400,    600,     2800,    1100,    2400,    800,     1700};
+// Profit shave. Not an EA input. Orders still fill at the live quote.
+// Open rolls once each time diff reaches the low threshold.
+// A hit opens at g_open_shave_threshold_points. A miss uses input_open_threshold_points.
+int    g_open_shave_threshold_points  = 0;
+int    g_open_low_threshold_percent   = 50;
+// Close rolls once when both sides are open, after the close cooldown.
+// A miss closes at input_close_threshold_points. A hit waits for a loss of
+// open edge * g_close_loss_percent_of_edge / 100.
+int    g_close_loss_round_percent     = 30;
+int    g_close_loss_percent_of_edge   = 30;
 
 // Raw stability check (alternative to averaging - Master only)
 bool   input_raw_stability_enabled   = true;         // Scope: Master — enable raw stability check (alternative to averaging)
@@ -323,11 +328,19 @@ int    g_last_cmd_close_th = 0;
 // Idempotency guards
 string  g_last_processed_open_cmd_id = "";
 string  g_last_processed_close_cmd_id = "";
-// In-progress slave lag, keyed by the command being held
-string  g_slave_open_delay_cmd_id = "";
-ulong   g_slave_open_delay_since_ms = 0;
-string  g_slave_close_delay_cmd_id = "";
-ulong   g_slave_close_delay_since_ms = 0;
+// Latched open-threshold case. Rolls once per opportunity, not per tick.
+bool    g_open_case_active = false;
+bool    g_open_case_use_low = false;
+bool    g_open_case_busy = false;
+// Latched when both sides are open. Decides the close for this round.
+bool    g_close_round_latched = false;
+bool    g_close_round_is_loss = false;
+double  g_close_round_open_edge = 0.0;
+double  g_pending_open_edge_points = 0.0;
+datetime g_open_cooldown_anchor = 0;
+int      g_open_cooldown_rolled = 0;
+datetime g_close_cooldown_anchor = 0;
+int      g_close_cooldown_rolled = 0;
 // Debug: hold open until user presses Close Now
 bool    g_debug_hold_open = false;
 // Close Only mode: prevent new orders but allow existing orders to close
@@ -493,7 +506,14 @@ int    g_close_threshold_current = OPEN_TH_UNSET;
 
 int GetOpenThresholdPoints()
 {
-   return (g_open_threshold_current != OPEN_TH_UNSET ? g_open_threshold_current : input_open_threshold_points);
+   int normal = (g_open_threshold_current != OPEN_TH_UNSET ? g_open_threshold_current : input_open_threshold_points);
+   if(g_open_case_active && g_open_case_use_low)
+   {
+      int low = g_open_shave_threshold_points;
+      if(low < 0) low = 0;
+      if(low < normal) return low;
+   }
+   return normal;
 }
 
 void SetOpenThresholdPoints(const int new_threshold_points)
@@ -1116,50 +1136,109 @@ int ParseTimeToMinutes(const string timeStr)
    return hour * 60 + minute;
 }
 
-bool SlaveDelayWindowContains(const int now_min, const int start_min, const int end_min)
+int OpenThresholdBase()
 {
-   if(start_min < 0 || end_min < 0 || start_min == end_min)
-      return false;
-   if(start_min < end_min)
-      return (now_min >= start_min && now_min < end_min);
-   return (now_min >= start_min || now_min < end_min);
+   return (g_open_threshold_current != OPEN_TH_UNSET ? g_open_threshold_current : input_open_threshold_points);
 }
 
-// Copy the matching hardcoded slot into the live slave delays. Slave only.
-void ApplySlaveDelaySchedule()
+int CloseThresholdBase()
 {
-   if(input_role != ROLE_SLAVE)
+   return (g_close_threshold_current != OPEN_TH_UNSET ? g_close_threshold_current : input_close_threshold_points);
+}
+
+bool PercentHit(const int percent)
+{
+   if(percent <= 0) return false;
+   if(percent >= 100) return true;
+   return (MathRand() % 100) < percent;
+}
+
+void ResetOpenCasePending()
+{
+   g_open_pending = false;
+   g_open_ok_count = 0;
+   g_raw_open_pending = false;
+   g_raw_open_stable_count = 0;
+   g_tg_open_above = false;
+}
+
+double OpenCaseDiff()
+{
+   if(input_master_side == SIDE_AUTO && !g_auto_side_locked)
+      return MathMax(DiffOpenPointsFor(true), DiffOpenPointsFor(false));
+   return DiffOpenPoints();
+}
+
+// Roll the open threshold once per spike. A new roll starts after the book is flat again.
+void UpdateOpenThresholdCase()
+{
+   if(input_role != ROLE_MASTER)
       return;
 
-   MqlDateTime dt;
-   TimeToStruct(TimeCurrent(), dt);
-   int now_min = dt.hour * 60 + dt.min;
-   int open_ms = 0;
-   int close_ms = 0;
-   int slot = -1;
-
-   for(int i = 0; i < 10; i++)
+   bool busy = (g_waiting_slave_open_ack || CountOpenPairs() > 0);
+   if(busy)
    {
-      if(StringLen(g_slave_delay_start[i]) == 0 || StringLen(g_slave_delay_end[i]) == 0)
-         continue;
-      int start_min = ParseTimeToMinutes(g_slave_delay_start[i]);
-      int end_min = ParseTimeToMinutes(g_slave_delay_end[i]);
-      if(!SlaveDelayWindowContains(now_min, start_min, end_min))
-         continue;
-      open_ms = g_slave_delay_open_ms[i];
-      close_ms = g_slave_delay_close_ms[i];
-      slot = i;
-      break;
-   }
-   if(open_ms < 0) open_ms = 0;
-   if(close_ms < 0) close_ms = 0;
-   if(g_slave_open_delay_ms == open_ms && g_slave_close_delay_ms == close_ms)
+      g_open_case_busy = true;
       return;
+   }
+   if(g_open_case_busy)
+   {
+      g_open_case_busy = false;
+      g_open_case_active = false;
+      g_open_case_use_low = false;
+      ResetOpenCasePending();
+      ClearCloseRound();
+   }
 
-   g_slave_open_delay_ms = open_ms;
-   g_slave_close_delay_ms = close_ms;
-   LogEvent("SLAVE_DELAY_SCHEDULE", StringFormat("slot=%s;open_ms=%d;close_ms=%d;server=%02d:%02d",
-      (slot < 0 ? "none" : IntegerToString(slot + 1)), open_ms, close_ms, dt.hour, dt.min));
+   int normal = OpenThresholdBase();
+   int low = g_open_shave_threshold_points;
+   if(low < 0) low = 0;
+   if(low > normal) low = normal;
+
+   double diff = OpenCaseDiff();
+   if(!g_open_case_active)
+   {
+      if(diff >= (double)low)
+      {
+         g_open_case_active = true;
+         g_open_case_use_low = PercentHit(g_open_low_threshold_percent);
+         ResetOpenCasePending();
+         LogEvent("OPEN_THRESHOLD_CASE", StringFormat("low=%s;threshold=%d;normal=%d;diff=%.1f;percent=%d",
+            (g_open_case_use_low ? "true" : "false"),
+            (g_open_case_use_low ? low : normal),
+            normal, diff, g_open_low_threshold_percent));
+      }
+      return;
+   }
+
+   if(diff < (double)low)
+   {
+      g_open_case_active = false;
+      g_open_case_use_low = false;
+      ResetOpenCasePending();
+      LogEvent("OPEN_THRESHOLD_CASE_RESET", StringFormat("diff=%.1f;low=%d", diff, low));
+   }
+}
+
+void ArmCloseRound()
+{
+   if(g_close_round_latched)
+      return;
+   double edge = g_pending_open_edge_points;
+   if(edge < 0.0) edge = 0.0;
+   g_close_round_latched = true;
+   g_close_round_open_edge = edge;
+   g_close_round_is_loss = PercentHit(g_close_loss_round_percent);
+   LogEvent("CLOSE_ROUND_ARMED", StringFormat("loss=%s;edge=%.1f;loss_percent=%d;round_percent=%d",
+      (g_close_round_is_loss ? "true" : "false"),
+      edge, g_close_loss_percent_of_edge, g_close_loss_round_percent));
+}
+
+void ClearCloseRound()
+{
+   g_close_round_latched = false;
+   g_close_round_is_loss = false;
+   g_close_round_open_edge = 0.0;
 }
 
 // Check and trigger force close at the configured time (Master only)
@@ -3328,20 +3407,52 @@ void CheckPendingSignalChange()
 //| Config API Functions (Remote cooldown configuration)             |
 //+------------------------------------------------------------------+
 
-// Get effective open cooldown (per-account API value if set, otherwise input value)
+int CooldownInRange(const int min_seconds, const int max_seconds, const int fallback)
+{
+   int lo = min_seconds;
+   int hi = max_seconds;
+   if(lo < 0) lo = 0;
+   if(hi < 0) hi = 0;
+   if(lo == 0 && hi == 0)
+      return (fallback > 0 ? fallback : 0);
+   if(lo > hi) { int swap = lo; lo = hi; hi = swap; }
+   if(lo == hi) return lo;
+   return lo + (MathRand() % (hi - lo + 1));
+}
+
+// Per-account API value wins. Otherwise roll once for the current timer.
 int GetEffectiveOpenCooldownSeconds()
 {
    if (IsAuthAPIEnabled() && g_api_auth_valid && g_api_auth_open_cooldown > 0)
       return g_api_auth_open_cooldown;
-   return input_open_cooldown_seconds;
+   if(!g_open_cooldown_random_enabled)
+      return input_open_cooldown_seconds;
+   if(g_last_open_time <= 0)
+      return input_open_cooldown_seconds;
+   if(g_open_cooldown_anchor != g_last_open_time)
+   {
+      g_open_cooldown_anchor = g_last_open_time;
+      g_open_cooldown_rolled = CooldownInRange(g_open_cooldown_min_seconds, g_open_cooldown_max_seconds, input_open_cooldown_seconds);
+      LogEvent("OPEN_COOLDOWN_ROLL", StringFormat("seconds=%d;min=%d;max=%d", g_open_cooldown_rolled, g_open_cooldown_min_seconds, g_open_cooldown_max_seconds));
+   }
+   return g_open_cooldown_rolled;
 }
 
-// Get effective close cooldown (per-account API value if set, otherwise input value)
 int GetEffectiveCloseCooldownSeconds()
 {
    if (IsAuthAPIEnabled() && g_api_auth_valid && g_api_auth_close_cooldown > 0)
       return g_api_auth_close_cooldown;
-   return input_close_cooldown_seconds;
+   if(!g_close_cooldown_random_enabled)
+      return input_close_cooldown_seconds;
+   if(g_last_pair_both_open_time <= 0)
+      return input_close_cooldown_seconds;
+   if(g_close_cooldown_anchor != g_last_pair_both_open_time)
+   {
+      g_close_cooldown_anchor = g_last_pair_both_open_time;
+      g_close_cooldown_rolled = CooldownInRange(g_close_cooldown_min_seconds, g_close_cooldown_max_seconds, input_close_cooldown_seconds);
+      LogEvent("CLOSE_COOLDOWN_ROLL", StringFormat("seconds=%d;min=%d;max=%d", g_close_cooldown_rolled, g_close_cooldown_min_seconds, g_close_cooldown_max_seconds));
+   }
+   return g_close_cooldown_rolled;
 }
 
 //+------------------------------------------------------------------+
@@ -4470,7 +4581,7 @@ void MaybeOpenPair()
          g_self_bid,g_self_ask,g_peer_bid,g_peer_ask,diffOpen);
       FileWriteAllAtomic(PathOpenCmd(), lineDR);
       LogEvent("OPEN_CMD", StringFormat("cmd_id=%s;side=%s;lotM=%.2f;lotS=%.2f;expire_ms=%d;dOpen=%.1f;mb=%.5f;ma=%.5f;sb=%.5f;sa=%.5f", cmd_id, ((g_effective_master_side==SIDE_BUY)?"BUY":"SELL"), input_lot_master, input_lot_slave, expire_ms, diffOpen, g_self_bid, g_self_ask, g_peer_bid, g_peer_ask));
-      g_waiting_slave_open_ack=true; g_pending_open_cmd_id=cmd_id; g_pending_open_created_ms=created_ms; g_rollback_initiated=false;
+      g_pending_open_edge_points = DiffOpenPoints(); g_waiting_slave_open_ack=true; g_pending_open_cmd_id=cmd_id; g_pending_open_created_ms=created_ms; g_rollback_initiated=false;
       g_early_warning_sent = false; // reset warning flag
       string ackSelf = StringFormat("1,%s,%I64d,%s,%s,%d,%d\n", cmd_id, (long)g_seq, "N/A", "0.0", 1, 0);
       FileWriteAllAtomic(PathOpenAckSelf(), ackSelf);
@@ -4501,7 +4612,7 @@ void MaybeOpenPair()
       g_self_bid,g_self_ask,g_peer_bid,g_peer_ask,diffOpen);
    FileWriteAllAtomic(PathOpenCmd(), line);
    LogEvent("OPEN_CMD", StringFormat("cmd_id=%s;side=%s;lotM=%.2f;lotS=%.2f;expire_ms=%d;dOpen=%.1f;mb=%.5f;ma=%.5f;sb=%.5f;sa=%.5f", cmd_id, ((g_effective_master_side==SIDE_BUY)?"BUY":"SELL"), input_lot_master, input_lot_slave, expire_ms2, diffOpen, g_self_bid, g_self_ask, g_peer_bid, g_peer_ask));
-   g_waiting_slave_open_ack=true; g_pending_open_cmd_id=cmd_id; g_pending_open_created_ms=created_ms2; g_rollback_initiated=false;
+   g_pending_open_edge_points = DiffOpenPoints(); g_waiting_slave_open_ack=true; g_pending_open_cmd_id=cmd_id; g_pending_open_created_ms=created_ms2; g_rollback_initiated=false;
    g_early_warning_sent = false; // reset warning flag
    // ENHANCED: Set extended grace period to prevent immediate close (consistent with MT4)
    g_last_peer_open_ack_ms = 0;
@@ -4647,9 +4758,23 @@ void MaybeClosePair()
    double diffClose = DiffClosePoints();
    bool triggerClose = false;
    string triggerSource = "UNKNOWN";
+
+   // Loss rounds ignore the profit close. A raised schedule threshold still blocks.
+   if(CloseThresholdBase() <= input_close_threshold_points && g_close_round_latched && g_close_round_is_loss)
+   {
+      double edge = g_close_round_open_edge;
+      if(edge < 0.0) edge = 0.0;
+      double loss_points = edge * (double)g_close_loss_percent_of_edge / 100.0;
+      if((edge + diffClose) > -loss_points)
+         return;
+      triggerClose = true;
+      triggerSource = "AUTO_LOSS_ROUND";
+      LogEvent("LOSS_ROUND_CLOSE", StringFormat("edge=%.1f;diffClose=%.1f;loss_points=%.1f;percent=%d",
+         edge, diffClose, loss_points, g_close_loss_percent_of_edge));
+   }
    
    // === LEVEL-2: Instant close path (no averaging/stability/zone check) ===
-   if (!l2_blocked && diffClose >= GetCloseThresholdPoints())
+   if (!triggerClose && !l2_blocked && diffClose >= GetCloseThresholdPoints())
    {
       triggerClose = true;
       triggerSource = "AUTO_L2_INSTANT";
@@ -4890,38 +5015,10 @@ void MaybeClosePair()
    }
 }
 
-// true = keep waiting. delay_ms <= 0 never waits, so the original path is unchanged.
-bool SlaveCommandDelayPending(const string cmd_id, const int delay_ms, string &held_cmd, ulong &held_since, const string event_name)
-{
-   if(delay_ms <= 0)
-      return false;
-
-   ulong now = NowMs();
-   if(held_cmd != cmd_id)
-   {
-      held_cmd = cmd_id;
-      held_since = now;
-      LogEvent(event_name, StringFormat("cmd_id=%s;delay_ms=%d", cmd_id, delay_ms));
-      return true;
-   }
-   if(now < held_since)
-   {
-      held_since = now;
-      return true;
-   }
-   if((now - held_since) < (ulong)delay_ms)
-      return true;
-
-   held_cmd = "";
-   held_since = 0;
-   return false;
-}
-
 void SlaveProcessOpenCmd()
 {
    if(g_role_conflict) return;
    if(input_role==ROLE_MASTER) return;
-   ApplySlaveDelaySchedule();
    // Account authorization check
    if(!IsTradeAuthorized()) return;
    string s; if(!FileReadAll(PathOpenCmd(), s)) {
@@ -4941,7 +5038,7 @@ void SlaveProcessOpenCmd()
    ulong created_ms = (ulong)StringToDouble(fields[9]); int expire_ms = (int)StringToInteger(fields[10]);
    // Idempotency: skip if already acknowledged this cmd
    string sAckOpen; if(FileReadAll(PathOpenAckSelf(), sAckOpen)) { string af[]; int an = StringSplit(TrimAll(sAckOpen), ',', af); if(an>=2 && af[1]==cmd_id) return; }
-   // Expire before the lag so a command that dies while waiting is not opened late.
+   // Reject a command that is already expired.
    ulong current_ms = NowMs();
    ulong age_ms = (current_ms >= created_ms) ? (current_ms - created_ms) : 0;
    if(age_ms > (ulong)expire_ms)
@@ -4950,8 +5047,6 @@ void SlaveProcessOpenCmd()
       FileWriteAllAtomic(PathOpenAckSelf(), ackExpired);
       LogEvent("OPEN_ACK_SLAVE", StringFormat("cmd_id=%s;ok=0;err=%d;reason=EXPIRED;age_ms=%I64u;expire_ms=%d", cmd_id, 408, age_ms, expire_ms));
       if(input_verbose_journal_logs) Print("[Slave] open_cmd expired cmd_id=", cmd_id, " age_ms=", age_ms, " expire_ms=", expire_ms);
-      g_slave_open_delay_cmd_id = "";
-      g_slave_open_delay_since_ms = 0;
       return;
    }
    // Safety: reject if master side field is not BUY/SELL
@@ -4962,8 +5057,6 @@ void SlaveProcessOpenCmd()
       LogEvent("OPEN_REJECT_INVALID_SIDE", StringFormat("cmd_id=%s;mside=%s", cmd_id, mside));
       return;
    }
-   if(SlaveCommandDelayPending(cmd_id, g_slave_open_delay_ms, g_slave_open_delay_cmd_id, g_slave_open_delay_since_ms, "SLAVE_OPEN_DELAY"))
-      return;
    if(g_last_processed_open_cmd_id == cmd_id) return; g_last_processed_open_cmd_id = cmd_id; g_slave_last_open_ms = NowMs();
    // cache for display
    g_have_master_cmd = true;
@@ -5003,7 +5096,6 @@ void SlaveProcessCloseCmd()
 {
    if(g_role_conflict) return;
    if(input_role==ROLE_MASTER) return;
-   ApplySlaveDelaySchedule();
    // Account authorization check
    if(!IsTradeAuthorized()) return;
    string s; if(!FileReadAll(PathCloseCmd(), s)) return;
@@ -5016,8 +5108,6 @@ void SlaveProcessCloseCmd()
       // expired close commands are acknowledged to help master reconcile
       string ackExpired = StringFormat("1,%s,%I64d,%s,%d,%d\n", cmd_id, (long)g_seq, "N/A", 1, 205);
       FileWriteAllAtomic(PathCloseAckSelf(), ackExpired);
-      g_slave_close_delay_cmd_id = "";
-      g_slave_close_delay_since_ms = 0;
       return;
    }
 
@@ -5030,8 +5120,6 @@ void SlaveProcessCloseCmd()
       return;
    }
 
-   if(SlaveCommandDelayPending(cmd_id, g_slave_close_delay_ms, g_slave_close_delay_cmd_id, g_slave_close_delay_since_ms, "SLAVE_CLOSE_DELAY"))
-      return;
    if(g_last_processed_close_cmd_id == cmd_id) return; g_last_processed_close_cmd_id = cmd_id;
 
    if(DryEnabled())
@@ -6138,7 +6226,7 @@ void MasterOpenNow()
         g_self_bid,g_self_ask,g_peer_bid,g_peer_ask,diffOpenAudit);
      FileWriteAllAtomic(PathOpenCmd(), lineDR);
      LogEvent("OPEN_CMD", StringFormat("cmd_id=%s;side=%s;lotM=%.2f;lotS=%.2f;expire_ms=%d;mb=%.5f;ma=%.5f;sb=%.5f;sa=%.5f", cmd_id, ((g_effective_master_side==SIDE_BUY)?"BUY":"SELL"), input_lot_master, input_lot_slave, expire_ms, g_self_bid, g_self_ask, g_peer_bid, g_peer_ask));
-     g_waiting_slave_open_ack = true; g_pending_open_cmd_id=cmd_id; g_pending_open_created_ms=created_ms; g_rollback_initiated=false;
+     g_pending_open_edge_points = DiffOpenPoints(); g_waiting_slave_open_ack = true; g_pending_open_cmd_id=cmd_id; g_pending_open_created_ms=created_ms; g_rollback_initiated=false;
      g_last_peer_open_ack_ms = 0; // reset grace timer
      // Consolidated grace: prevent immediate reconcile/close
      g_open_grace_until_ms = NowMs() + (ulong)MathMax(input_ack_timeout_ms + 2000, input_close_cooldown_seconds * 1000);
@@ -6178,7 +6266,7 @@ void MasterOpenNow()
       g_self_bid,g_self_ask,g_peer_bid,g_peer_ask,diffOpenAudit2);
    FileWriteAllAtomic(PathOpenCmd(), line);
    LogEvent("OPEN_CMD", StringFormat("cmd_id=%s;side=%s;lotM=%.2f;lotS=%.2f;expire_ms=%d;mb=%.5f;ma=%.5f;sb=%.5f;sa=%.5f", cmd_id, ((g_effective_master_side==SIDE_BUY)?"BUY":"SELL"), input_lot_master, input_lot_slave, expire_ms, g_self_bid, g_self_ask, g_peer_bid, g_peer_ask));
-   g_waiting_slave_open_ack = true; g_pending_open_cmd_id=cmd_id; g_pending_open_created_ms=created_ms; g_rollback_initiated=false;
+   g_pending_open_edge_points = DiffOpenPoints(); g_waiting_slave_open_ack = true; g_pending_open_cmd_id=cmd_id; g_pending_open_created_ms=created_ms; g_rollback_initiated=false;
    g_last_peer_open_ack_ms = 0; // reset grace timer
    // Consolidated grace: prevent immediate reconcile/close
    g_open_grace_until_ms = NowMs() + (ulong)MathMax(input_ack_timeout_ms + 2000, input_close_cooldown_seconds * 1000);
@@ -6212,7 +6300,7 @@ void MasterCloseNow()
        string ackSelf=StringFormat("1,%s,%I64d,%s,%d,%d\n", cmd_id, (long)g_seq, "N/A", 1, 0);
        FileWriteAllAtomic(PathCloseAckSelf(), ackSelf);
      }
-     g_last_pair_both_open_time = 0; // Reset cooldown anchor for next cycle
+     g_last_pair_both_open_time = 0; ClearCloseRound(); // Reset cooldown anchor for next cycle
      return;
    }
    bool ok = CloseAllByMagic(); CompactPairMapSelf(); WritePositions();
@@ -6227,7 +6315,7 @@ void MasterCloseNow()
    {
       LogEvent("CLOSE_LOCAL_FAIL", StringFormat("reason=MANUAL;err=%d", (int)GetLastError()));
    }
-   g_last_pair_both_open_time = 0; // Reset cooldown anchor for next cycle
+   g_last_pair_both_open_time = 0; ClearCloseRound(); // Reset cooldown anchor for next cycle
 }
 
 // Open-now flow but with custom lots (used by Thursday swap auto-open)
@@ -6264,7 +6352,7 @@ void MasterOpenNowWithLots(const double lots)
         g_self_bid,g_self_ask,g_peer_bid,g_peer_ask,diffOpenAudit);
      FileWriteAllAtomic(PathOpenCmd(), lineDR);
      LogEvent("OPEN_CMD", StringFormat("cmd_id=%s;side=%s;lotM=%.2f;lotS=%.2f;expire_ms=%d;mb=%.5f;ma=%.5f;sb=%.5f;sa=%.5f", cmd_id, ((g_effective_master_side==SIDE_BUY)?"BUY":"SELL"), lots, lots, expire_ms, g_self_bid, g_self_ask, g_peer_bid, g_peer_ask));
-     g_waiting_slave_open_ack = true; g_pending_open_cmd_id=cmd_id; g_pending_open_created_ms=created_ms; g_rollback_initiated=false;
+     g_pending_open_edge_points = DiffOpenPoints(); g_waiting_slave_open_ack = true; g_pending_open_cmd_id=cmd_id; g_pending_open_created_ms=created_ms; g_rollback_initiated=false;
      g_last_peer_open_ack_ms = 0; // reset grace timer
      // Consolidated grace: prevent immediate reconcile/close
      g_open_grace_until_ms = NowMs() + (ulong)MathMax(input_ack_timeout_ms + 2000, input_close_cooldown_seconds * 1000);
@@ -6304,7 +6392,7 @@ void MasterOpenNowWithLots(const double lots)
       g_self_bid,g_self_ask,g_peer_bid,g_peer_ask,diffOpenAudit2);
    FileWriteAllAtomic(PathOpenCmd(), line);
    LogEvent("OPEN_CMD", StringFormat("cmd_id=%s;side=%s;lotM=%.2f;lotS=%.2f;expire_ms=%d;mb=%.5f;ma=%.5f;sb=%.5f;sa=%.5f", cmd_id, ((input_master_side==SIDE_BUY)?"BUY":"SELL"), lots, lots, expire_ms, g_self_bid, g_self_ask, g_peer_bid, g_peer_ask));
-   g_waiting_slave_open_ack = true; g_pending_open_cmd_id=cmd_id; g_pending_open_created_ms=created_ms; g_rollback_initiated=false;
+   g_pending_open_edge_points = DiffOpenPoints(); g_waiting_slave_open_ack = true; g_pending_open_cmd_id=cmd_id; g_pending_open_created_ms=created_ms; g_rollback_initiated=false;
    g_last_peer_open_ack_ms = 0; // reset grace timer
    // Consolidated grace: prevent immediate reconcile/close
    g_open_grace_until_ms = NowMs() + (ulong)MathMax(input_ack_timeout_ms + 2000, input_close_cooldown_seconds * 1000);
@@ -6548,6 +6636,7 @@ int OnInit()
    if(!NewsCalOnInit(input_role==ROLE_MASTER))
       return(INIT_FAILED);
    if(!AcquireRoleLock()) { g_role_conflict = true; }
+   MathSrand((int)GetTickCount());
    DisplayInit();
    // Use millisecond timer for faster file polling in MQL5
    if(input_file_poll_ms>=10) EventSetMillisecondTimer(input_file_poll_ms); else EventSetTimer(1);
@@ -6595,7 +6684,7 @@ void MasterRollbackOpen()
    // reset waiting state
    g_waiting_slave_open_ack = false;
    g_pending_open_cmd_id = "";
-   g_last_pair_both_open_time = 0; // Reset cooldown anchor for next cycle
+   g_last_pair_both_open_time = 0; ClearCloseRound(); // Reset cooldown anchor for next cycle
 }
 
 // Global variable สำหรับ early warning
@@ -6682,8 +6771,9 @@ void MasterWatchdogOpen()
          g_pending_open_cmd_id=""; 
          g_early_warning_sent = false; // reset warning flag
          g_last_pair_both_open_time = TimeCurrent();
+         ArmCloseRound();
          // ENHANCED: Extend grace period after successful peer ACK to prevent immediate close
-         g_open_grace_until_ms = NowMs() + (ulong)MathMax(input_close_cooldown_seconds * 1000, 15000); // อย่างน้อย 15 วินาที 
+         g_open_grace_until_ms = NowMs() + (ulong)MathMax(GetEffectiveCloseCooldownSeconds() * 1000, 15000); // อย่างน้อย 15 วินาที 
       }
       else 
       { 
@@ -6722,7 +6812,6 @@ void OnTimer()
    // Stored expiry is evaluated once per hour, not on every timer tick.
    if(expire_check_due && EnforceLocalExpireLock()) return;
    if(g_expire_stop) return;
-   ApplySlaveDelaySchedule();
    
    // === CRITICAL OPERATIONS - ทุกครั้ง ===
    // API system updates
@@ -6875,6 +6964,9 @@ void OnTick()
    
    // TP Cut L3 check (Master only, every tick)
    CheckTPCutL3();
+
+   if(input_role==ROLE_MASTER)
+      UpdateOpenThresholdCase();
    
    // === ZONE STABILITY CHECK - ทำทุก tick สำหรับ Master ===
    if(input_role==ROLE_MASTER && input_zone_stability_enabled)

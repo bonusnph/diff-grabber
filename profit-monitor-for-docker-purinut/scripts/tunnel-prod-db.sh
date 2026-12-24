@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REMOTE="${REMOTE:-root@139.180.214.152}"
+REMOTE="${REMOTE:-root@139.180.132.81}"
 CONTAINER="${CONTAINER:-profit-monitor-db}"
 LOCAL_PORT="${LOCAL_PORT:-15433}"
 

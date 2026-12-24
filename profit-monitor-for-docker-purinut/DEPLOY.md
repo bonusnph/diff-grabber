@@ -6,7 +6,7 @@ This folder deploys to a single VPS. The public site is `profit.sauichi.com` ove
 | --- | --- |
 | Public URL | https://profit.sauichi.com |
 | Watch page | https://profit.sauichi.com/watch |
-| Server | `139.180.214.152` |
+| Server | `139.180.132.81` |
 | Path on server | `/opt/profit-monitor` |
 | TLS | Let's Encrypt, issued by Caddy for `profit.sauichi.com` |
 
@@ -35,7 +35,7 @@ Do not put `@`, `#`, or `/` in `POSTGRES_PASSWORD`. Compose builds `DATABASE_URL
 SSH in as root, then install Docker:
 
 ```bash
-ssh root@139.180.214.152
+ssh root@139.180.132.81
 curl -fsSL https://get.docker.com | sh
 ```
 
@@ -53,7 +53,7 @@ In Cloudflare DNS for `sauichi.com`, add an A record:
 | Field | Value |
 | --- | --- |
 | Name | `profit` |
-| IPv4 | `139.180.214.152` |
+| IPv4 | `139.180.132.81` |
 | Proxy | DNS only |
 
 ## 3. Copy the project and start it
@@ -69,7 +69,7 @@ rsync -av --delete \
   --exclude .env \
   --exclude .env.local \
   --exclude .env.* \
-  ./ root@139.180.214.152:/opt/profit-monitor/
+  ./ root@139.180.132.81:/opt/profit-monitor/
 ```
 
 On the server, create `/opt/profit-monitor/.env`:
@@ -108,9 +108,9 @@ rsync -av --delete \
   --exclude .env \
   --exclude .env.local \
   --exclude .env.* \
-  ./ root@139.180.214.152:/opt/profit-monitor/
+  ./ root@139.180.132.81:/opt/profit-monitor/
 
-ssh root@139.180.214.152 'cd /opt/profit-monitor && docker compose up -d --build'
+ssh root@139.180.132.81 'cd /opt/profit-monitor && docker compose up -d --build'
 ```
 
 Postgres data stays in the `postgres-data` volume across rebuilds. Keep `ORIGIN=https://profit.sauichi.com` in the server `.env`.
@@ -133,7 +133,7 @@ https://profit.sauichi.com/api/webhook
 
 | Problem | What to check |
 | --- | --- |
-| Certificate is not issued | `dig +short profit.sauichi.com` must be `139.180.214.152`, and the Cloudflare proxy must be off |
+| Certificate is not issued | `dig +short profit.sauichi.com` must be `139.180.132.81`, and the Cloudflare proxy must be off |
 | `https://profit.sauichi.com` times out | `ufw status`, `docker compose ps`, cloud/VPS firewall for 80/443 |
 | Health is unhealthy | `docker compose logs profit-monitor` and `docker compose logs postgres` |
 | App build fails on the server | Confirm the full source (including `Dockerfile`) is in `/opt/profit-monitor` |
