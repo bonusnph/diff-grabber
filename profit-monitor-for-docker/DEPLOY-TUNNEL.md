@@ -10,12 +10,12 @@
 
 | รายการ | ค่า |
 | --- | --- |
-| URL ที่ใช้งานจริง | https://profit.sumofx.co/ |
+| URL ที่ใช้งานจริง | https://sync.sumofx.co/ |
 | Server IP | `68.183.185.48` (โดเมน `sumofx.co`) |
 | Path บน server | `/home/profit-monitor` |
 | Docker Hub image | `bonusnph/profit-monitor:latest` |
 | บัญชี Cloudflare | `bonusnph@gmail.com` |
-| Tunnel hostname | `profit.sumofx.co` → service `profit-monitor:3000` |
+| Tunnel hostname | `sync.sumofx.co` → service `profit-monitor:3000` |
 
 Flow โดยรวม:
 
@@ -113,13 +113,13 @@ Do not put `@`, `#`, or `/` in `POSTGRES_PASSWORD`. Compose builds `DATABASE_URL
 
 | Field | ค่าที่ใส่ |
 | --- | --- |
-| Subdomain | `profit` |
+| Subdomain | `sync` |
 | Domain | `sumofx.co` |
 | Path | เว้นว่าง |
 | Type | `HTTP` |
 | URL | `profit-monitor:3000` |
 
-(ผลลัพธ์คือ `https://profit.sumofx.co` ตามที่ใช้งานจริงอยู่ในปัจจุบัน)
+(ผลลัพธ์คือ `https://sync.sumofx.co` ตามที่ใช้งานจริงอยู่ในปัจจุบัน)
 
 > ตรง URL ให้ใส่ `profit-monitor:3000` (ชื่อ service ใน `docker-compose.yml` + พอร์ตภายใน container) **ไม่ใช่** `localhost:3300` เพราะ `cloudflared` รันอยู่ใน docker network เดียวกับแอป เชื่อมกันผ่านชื่อ service ได้ตรงๆ
 
@@ -163,7 +163,7 @@ curl http://localhost:3300/api/health
 สุดท้ายลองเปิดโดเมนจริง:
 
 ```
-https://profit.sumofx.co/api/health
+https://sync.sumofx.co/api/health
 ```
 
 Cloudflare จะจัดการ HTTPS/SSL ให้อัตโนมัติ ไม่ต้องตั้ง certificate เอง และไม่ต้องเปิด port อะไรบน server/firewall เลย

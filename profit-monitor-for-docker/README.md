@@ -151,7 +151,7 @@ docker-compose --profile production up -d
 
 ### Option 3: Caddy on the VPS (Production)
 
-Rsync the source to the server and build there. Caddy serves `https://profit.sumofx.co`.
+Rsync the source to the server and build there. Caddy serves `https://sync.sumofx.co`.
 
 ```bash
 # From this folder. Do not delete server-only seed files.

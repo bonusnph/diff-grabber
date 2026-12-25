@@ -4,10 +4,10 @@
 //|                                                                   |
 //+------------------------------------------------------------------+
 #property copyright "Copyright 2024, Profit Monitor"
-#property version   "1.06"
+#property version   "1.07"
 
 // Input parameters
-input string API_URL = "https://profit.sumofx.co/api/webhook"; // API endpoint URL
+input string API_URL = "https://sync.sumofx.co/api/webhook"; // API endpoint URL
 input int SendInterval = 10; // Send interval in seconds (30 = 30 seconds)
 input int Unit = 0; // Unit/Label for grouping (1, 2, 3, etc.)
 input bool I_NOTIFY_SENDER = false; // Notify sender: MT Push + Telegram from SFX-SYNC queue

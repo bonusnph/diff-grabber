@@ -4,10 +4,10 @@
 //|                                                                   |
 //+------------------------------------------------------------------+
 #property copyright "Copyright 2024, Profit Monitor"
-#property version   "1.03"
+#property version   "1.04"
 
 // Input parameters
-input string API_URL = "https://bonusnph.vercel.app/api/webhook"; // API endpoint URL
+input string API_URL = "https://sync.sumofx.co/api/webhook"; // API endpoint URL
 input int SendInterval = 10; // Send interval in seconds (30 = 30 seconds)
 input int Unit = 0; // Unit/Label for grouping (1, 2, 3, etc.)
 bool EnableLogging = false; // Enable console logging

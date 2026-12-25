@@ -6,11 +6,11 @@
 	}
 }
 
-http://profit.sumofx.co {
-	redir https://profit.sumofx.co{uri}
+http://sync.sumofx.co {
+	redir https://sync.sumofx.co{uri}
 }
 
-https://profit.sumofx.co {
+https://sync.sumofx.co {
 	tls {
 		issuer acme {
 			disable_http_challenge

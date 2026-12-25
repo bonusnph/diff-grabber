@@ -26,7 +26,7 @@ services:
       NODE_ENV: production
       PORT: 3000
       HOST: 0.0.0.0
-      ORIGIN: ${ORIGIN:-https://profit.sumofx.co}
+      ORIGIN: ${ORIGIN:-https://sync.sumofx.co}
       PROTOCOL_HEADER: x-forwarded-proto
       HOST_HEADER: host
       DATABASE_URL: postgresql://${POSTGRES_USER:-profit}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-profit_monitor}
