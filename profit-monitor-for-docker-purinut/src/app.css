@@ -443,11 +443,13 @@ html[data-duo='folded-portrait'] .pl-hero {
 	color: #9a9a9a;
 }
 
-html[data-duo='folded-landscape'] .duo-shell:not(.hidden) {
+html[data-duo='folded-landscape'] .duo-shell:not(.hidden),
+html[data-duo='open-landscape'] .duo-shell:not(.hidden) {
 	grid-template-rows: auto minmax(0, 1fr);
 }
 
-html[data-duo='folded-landscape'] .duo-top {
+html[data-duo='folded-landscape'] .duo-top,
+html[data-duo='open-landscape'] .duo-top {
 	grid-column: 1;
 	grid-row: 1;
 	height: auto;
@@ -480,16 +482,19 @@ html[data-duo='folded-landscape'] .duo-lanes {
 	display: none;
 }
 
-html[data-duo='folded-landscape'] .duo-read > .duo-lanes {
+html[data-duo='folded-landscape'] .duo-read > .duo-lanes,
+html[data-duo='open-landscape'] .duo-read > .duo-lanes {
 	display: none;
 }
 
-html[data-duo='folded-landscape'] .duo-lanes-cover {
+html[data-duo='folded-landscape'] .duo-lanes-cover,
+html[data-duo='open-landscape'] .duo-lanes-cover {
 	display: flex;
 	margin: 0 0 0.85rem;
 }
 
-html[data-duo='folded-landscape'] .duo-lanes-cover > div {
+html[data-duo='folded-landscape'] .duo-lanes-cover > div,
+html[data-duo='open-landscape'] .duo-lanes-cover > div {
 	flex-wrap: nowrap;
 	overflow-x: auto;
 	padding-bottom: 2px;
@@ -506,7 +511,8 @@ html[data-duo='folded-landscape'] .duo-work {
 	grid-row: 1 / span 2;
 }
 
-html[data-duo='folded-landscape'] .duo-books {
+html[data-duo='folded-landscape'] .duo-books,
+html[data-duo='open-landscape'] .duo-books {
 	grid-column: 1;
 	grid-row: 2;
 	align-self: stretch;
@@ -523,7 +529,8 @@ html[data-duo='folded-landscape'] .duo-books {
 	padding: 0.15rem 0.85rem max(0.75rem, env(safe-area-inset-bottom));
 }
 
-html[data-duo='folded-landscape'] .duo-cover-pulse {
+html[data-duo='folded-landscape'] .duo-cover-pulse,
+html[data-duo='open-landscape'] .duo-cover-pulse {
 	display: grid;
 	grid-template-columns: 1fr 1fr;
 	gap: 0.85rem 1.1rem;
@@ -547,6 +554,18 @@ html[data-duo='open-landscape'] .duo-work,
 html[data-duo='open-portrait'] .duo-work {
 	height: auto;
 	overflow: visible;
+}
+
+html[data-duo='open-landscape'] .duo-stage {
+	display: contents;
+}
+
+html[data-duo='open-landscape'] .duo-work {
+	grid-column: 2;
+	grid-row: 1 / span 2;
+	height: 100%;
+	min-height: 0;
+	overflow: auto;
 }
 
 .settings-col {
