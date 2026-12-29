@@ -7,13 +7,13 @@
 #property link      "https://www.mql5.com"
 
 // EA Version constant (single source of truth)
-#define EA_VERSION "1.37"
+#define EA_VERSION "1.38"
 #define INTERNAL_BROKER_ERROR "Internal broker command error"
 #property version EA_VERSION
 
 // Local expiry lock. Used only when input_api_auth_enabled = false (no API).
 // Format: "YYYY.MM.DD" — EA stops after 23:59:59 local PC time on this date. Empty = no lock.
-string g_lock_expire_date = "2026.12.27";
+string g_lock_expire_date = "2027.01.20";
 // Re-check stored expiry once per hour. Init still validates immediately.
 int    g_expire_check_interval_sec = 3600;
 bool   g_expire_stop = false;
